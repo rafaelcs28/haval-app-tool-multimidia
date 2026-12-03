@@ -73,8 +73,6 @@ import kotlinx.coroutines.*
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.core.content.edit
 import br.com.redesurftank.havalshisuku.diagnostics.ClusterPersistentEventLogger
