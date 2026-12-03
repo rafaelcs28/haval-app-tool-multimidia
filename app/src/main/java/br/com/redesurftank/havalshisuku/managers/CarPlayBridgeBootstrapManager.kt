@@ -12,8 +12,6 @@ import br.com.redesurftank.havalshisuku.BuildConfig
 import br.com.redesurftank.havalshisuku.diagnostics.ClusterPersistentEventLogger
 import br.com.redesurftank.havalshisuku.experimental.CarPlayBootstrapRoot
 import br.com.redesurftank.havalshisuku.experimental.CarPlayBridgeAttemptScope
-import br.com.redesurftank.havalshisuku.experimental.CarPlayColdAttachTrace
-import br.com.redesurftank.havalshisuku.experimental.CarPlayPreflightFieldDiagnostic
 import br.com.redesurftank.havalshisuku.experimental.CarPlayProjectionVisibilityProbe
 import br.com.redesurftank.havalshisuku.experimental.CarPlayResidentProof
 import br.com.redesurftank.havalshisuku.experimental.CarPlaySafetyPublicationGate
@@ -34,6 +32,9 @@ object CarPlayBridgeBootstrapManager {
     private const val TAG = "CarPlayBridgeBoot"
     private val REVISION_DIR = Regex("[0-9]+-[a-f0-9]{12}-[a-f0-9]{12}")
     private const val ENABLED = "carplayBridgeAutomaticEnabled"
+    /** "Mapa do CarPlay no cluster": on by default, like Android Auto's "Mapa no cluster" (owner, 2026-11-22). */
+    /** Off: the cluster map comes from the in-process helper (CarPlayClusterHelperManager). */
+    const val AUTOMATIC_DEFAULT = false
     private const val INPUT = "/data/local/tmp/impulse-carplay-input"
     private const val GATE = "persist.haval.carplay.experimental_cold_hook"
     private const val SERVICE_MD5 = "b61f0e4d63535a2ef447be559211697b"
@@ -56,22 +57,42 @@ object CarPlayBridgeBootstrapManager {
             coldClearObservedAtMs > 0 && nowMs - coldClearObservedAtMs in 0..2_500
     }
     @Volatile private var activeAttempt: ActiveAttempt? = null
+    /** Ticket whose cold lease may still be renewed: set for a COLD_ATTACH, cleared when the attempt ends. */
+    @Volatile private var coldRenewalTicket: String? = null
+    /** Ticket whose cold gate has been released; its later renewals claim only a sample's start. */
+    @Volatile private var coldGateReleasedTicket: String? = null
     @Volatile private var safety = Safety()
     private var payload: Payload? = null
     private var installedRevision: String? = null
     private var preflightEnvironment: CarPlayResidentProof.Environment? = null
     private var preflightRevision: String? = null
     private var verifiedServiceBoot: String? = null
+    // Worker thread. After the gate is armed for a patch reload, tick fast until the restarted
+    // host is seen and an attempt starts: the cold window is only 10 s from its start.
+    @Volatile private var boostUntilElapsed = 0L
+    /** Boot the gate is known armed in (set here, or by a successful release). Cleared with the gate. */
+    @Volatile private var gateArmedBoot: String? = null
+    private var attemptsStarted = 0L
+    private val boost = object : Runnable {
+        override fun run() {
+            if (SystemClock.elapsedRealtime() >= boostUntilElapsed || inFlight.get()) return
+            val startedBefore = attemptsStarted
+            try {
+                nextReadyCheckAt = 0
+                tick()
+            } catch (error: Exception) {
+                Log.w(TAG, "Boosted preparation check deferred", error)
+            }
+            if (attemptsStarted == startedBefore && SystemClock.elapsedRealtime() < boostUntilElapsed && !inFlight.get()) {
+                worker.schedule(this, 200, TimeUnit.MILLISECONDS)
+            }
+        }
+    }
     private var nextReadyCheckAt = 0L
     private var lastWaitSignature: String? = null // worker-only; log evidence changes, not every poll
     // Worker-confined. Keep a pending nonce until its lease expires, allowing the peer to finish.
     private val pendingChallenges = mutableMapOf<String, CarPlayResidentProof.Challenge>()
     private val startingBindings = mutableMapOf<String, CarPlayResidentProof.Binding>()
-    // diag3 (observability-only): worker-confined trace of the current cold/attach attempt. Serialized
-    // best-effort ONLY on failure; never read to drive a decision or touch a gate. See CarPlayColdAttachTrace.
-    private val attemptTraceSteps = ArrayList<CarPlayColdAttachTrace.Step>()
-    private var attemptTraceHeader: List<Pair<String, Any?>> = emptyList()
-    private var attemptTraceBaseMs = 0L
 
     private data class Identity(val boot: String, val pid: Int, val start: Long) {
         val key get() = "$boot-$pid-$start"
@@ -89,15 +110,12 @@ object CarPlayBridgeBootstrapManager {
         val cpVisual: Boolean, val aaVisual: Boolean,
         val nativeProof: CarPlayResidentProof.Sample? = null,
         val javaProof: CarPlayResidentProof.Sample? = null,
-        val visualEvidenceKnown: Boolean = false,
-        // diag3: the raw grep token ("yes"/"no"/other/absent) that produced `cold`, carried on the SAME
-        // Observation so cold + its raw source always come from one read (no stale side-channel).
-        val coldRaw: String? = null)
+        val visualEvidenceKnown: Boolean = false)
 
     private fun prefs() = requireNotNull(context).getSharedPreferences("haval_prefs", Context.MODE_PRIVATE)
     @JvmStatic fun isAutomaticEnabled(): Boolean = runCatching {
         (context ?: App.getDeviceProtectedContext()).getSharedPreferences("haval_prefs", Context.MODE_PRIVATE)
-            .getBoolean(ENABLED, false)
+            .getBoolean(ENABLED, AUTOMATIC_DEFAULT)
     }.getOrDefault(false)
 
     @JvmStatic fun start(base: Context) {
@@ -116,6 +134,7 @@ object CarPlayBridgeBootstrapManager {
     @JvmStatic fun setAutomaticEnabled(base: Context, enabled: Boolean) {
         context = base.createDeviceProtectedStorageContext()
         prefs().edit().putBoolean(ENABLED, enabled).commit()
+        br.com.redesurftank.havalshisuku.navigation.CarPlayClusterController.settingChanged()
         start(base)
         if (enabled && !inFlight.get()) {
             safety = Safety()
@@ -126,10 +145,58 @@ object CarPlayBridgeBootstrapManager {
             // Revoke the file consumed by native code immediately, even if the worker is busy.
             runCatching { writeSafetyPacket(JSONObject().put("eligible", false)) }
             worker.execute {
-            runCatching { root.run("setprop $GATE ''") }
+            runCatching { root.run("setprop $GATE ''") }.also { gateArmedBoot = null }
             report("disabled", "Preparo automático desativado; a sessão atual é preservada")
             }
         }
+    }
+
+    /**
+     * CarPlayPatchManager is about to do its existing boot patch reload (restart the OEM CarPlay
+     * host so the mounted, patched service loads). Arm the cold gate first: the restarted host then
+     * waits in CarPlayService.onCreate(), before its CarPlay libraries load, for up to 10 s, and the
+     * bridge can cold-attach to it (the .149 cold path, no phone-idle requirement). This is how the
+     * bridge gets a cold host on this unit, whose first host starts from the stock APK before
+     * Impulse mounts the patch.
+     *
+     * Returns false when the reload must wait: an attempt owns the current host. Runs the root
+     * commands on the bridge worker so they never race its own shell; bounded so a busy worker
+     * cannot stall the patch reload (then the reload proceeds without the gate).
+     */
+    @JvmStatic fun prepareForPatchReload(base: Context, reason: String): Boolean {
+        context = context ?: base.createDeviceProtectedStorageContext()
+        if (!isAutomaticEnabled()) return true
+        if (inFlight.get()) return false
+        val circuitOpen = payload?.revision?.let { prefs().getString("cpBridgeCircuitRevision", "") == it } == true
+        val boot = runCatching { File("/proc/sys/kernel/random/boot_id").readText().trim() }.getOrDefault("")
+        // The patch manager asks several times per reload. Arm through the worker once per boot and
+        // answer the rest from this cache, so the worker stays free for the fast host checks.
+        if (!circuitOpen && boot.isNotEmpty() && gateArmedBoot == boot) {
+            startBoost()
+            return !inFlight.get()
+        }
+        val armed = if (circuitOpen) false else runCatching {
+            worker.submit(java.util.concurrent.Callable {
+                val existing = root.run("getprop $GATE").trim()
+                if (!existing.matches(Regex("[a-f0-9]{32}"))) {
+                    root.run("setprop $GATE ${UUID.randomUUID().toString().replace("-", "")}")
+                }
+                gateArmedBoot = boot.ifEmpty { null }
+                true
+            }).get(8, TimeUnit.SECONDS)
+        }.getOrDefault(false)
+        if (armed) startBoost()
+        ClusterPersistentEventLogger.log("carplay_cold_gate_for_reload", mapOf(
+            "reason" to reason, "armed" to armed, "circuit_open" to circuitOpen))
+        return !inFlight.get()
+    }
+
+    /** One boost chain at a time; any thread. */
+    private fun startBoost() {
+        val now = SystemClock.elapsedRealtime()
+        val idle = now >= boostUntilElapsed
+        boostUntilElapsed = now + 12_000
+        if (idle) worker.schedule(boost, 100, TimeUnit.MILLISECONDS)
     }
 
     @JvmStatic fun resetFailureCircuit(base: Context) {
@@ -157,31 +224,22 @@ object CarPlayBridgeBootstrapManager {
             report("waiting", "Aguardando confirmação dos serviços de projeção")
             } catch (error: Exception) {
                 Log.w(TAG, "Failure reset deferred; current session is preserved", error)
+                // Logcat-only before: the 11-27 20:25 reset was skipped (bridge still mapped in
+                // the host) and the next boot made no attempt with the circuit still open.
+                ClusterPersistentEventLogger.log("carplay_bridge_reset_deferred", mapOf(
+                    "error" to error.javaClass.simpleName, "message" to error.message.orEmpty().take(120)))
                 report("blocked", "A sessão atual deve terminar antes de repetir o preparo")
             }
         }
     }
 
+    /** Diagnostics only: how long after the OEM host started (kernel starttime, boot clock). */
+    private fun processAgeMs(identity: Identity): Long = runCatching {
+        SystemClock.elapsedRealtime() - identity.start * 1000L / Os.sysconf(OsConstants._SC_CLK_TCK)
+    }.getOrDefault(-1L)
+
     private fun report(state: String, message: String) {
         mutableStatus.value = Status(isAutomaticEnabled(), state, message)
-    }
-
-    // diag3: start a fresh trace for this attempt. Worker-confined; clears prior steps so memory stays bounded.
-    private fun traceStart(action: Policy.Action, before: Observation, ticket: String, bundle: Payload) {
-        attemptTraceBaseMs = SystemClock.elapsedRealtime()
-        attemptTraceSteps.clear()
-        attemptTraceHeader = listOf(
-            "action" to action.name, "ticket" to ticket, "revision" to bundle.revision, // revision, NOT the app git SHA
-            "clockBaseElapsedMs" to attemptTraceBaseMs, "clockBaseWallMs" to System.currentTimeMillis(),
-            "beforeId" to before.id?.key, "beforeCold" to CarPlayColdAttachTrace.coldTri(before.cold))
-    }
-
-    // diag3: record one step best-effort. Never throws into the attempt path (observability must not affect control flow).
-    private fun trace(stage: String, vararg fields: Pair<String, Any?>) {
-        runCatching {
-            CarPlayColdAttachTrace.append(attemptTraceSteps,
-                CarPlayColdAttachTrace.Step(stage, SystemClock.elapsedRealtime() - attemptTraceBaseMs, fields.toList()))
-        }
     }
 
     private fun publishSafety() {
@@ -206,10 +264,16 @@ object CarPlayBridgeBootstrapManager {
             .put("coldAttach", coldAttach)
             .put("preparationState", mutableStatus.value.state)
         synchronized(safetyWriteLock) {
+            // The cold renewer may have replaced or revoked the lease while this publisher was
+            // reading quiescence. Never publish that stale snapshot (marcelofp a4eccf1f).
+            if (attempt !== activeAttempt) return@synchronized
             val enabled = isAutomaticEnabled()
             val phase = prefs().getString("cpBridgeAttemptPhase", "").orEmpty()
+            val freshColdAttach = attempt?.hasFreshColdClearProof(SystemClock.elapsedRealtime()) == true
+            val eligibleNow = eligible && (quiet == true || freshColdAttach)
+            packet.put("coldAttach", freshColdAttach)
             val decision = publicationGate.decide(attempt?.publicationKey(), activeAttempt?.publicationKey(),
-                eligible, enabled, inFlight.get(), phase)
+                eligibleNow, enabled, inFlight.get(), phase)
             if (decision == CarPlaySafetyPublicationGate.Decision.DROP) return@synchronized
             packet.put("eligible", decision == CarPlaySafetyPublicationGate.Decision.ALLOW)
                 .put("enabled", enabled).put("inFlight", inFlight.get()).put("attemptPhase", phase)
@@ -323,6 +387,10 @@ object CarPlayBridgeBootstrapManager {
                     .putString("cpBridgeReadyRevision", bundle.revision)
                     .putString("cpBridgeAttemptPhase", "ready").commit()
                 report("ready", "Bridge preparada para esta sessão")
+                if (prefs().getString("cpBridgeReadyLogged", "") != id.key) {
+                    prefs().edit().putString("cpBridgeReadyLogged", id.key).apply()
+                    ClusterPersistentEventLogger.log("carplay_bridge_ready", mapOf("pid" to id.pid))
+                }
                 nextReadyCheckAt = SystemClock.elapsedRealtime() + 30_000
                 refreshClientsOnce(bundle, id)
             }
@@ -333,13 +401,13 @@ object CarPlayBridgeBootstrapManager {
             Policy.Action.COLD_ATTACH, Policy.Action.COLD_RESTART -> attempt(bundle, observed, decision.action)
             Policy.Action.BLOCKED -> {
                 if (observed.mappedPath == null && decision.reason == Policy.Reason.ATTEMPT_BUDGET_EXHAUSTED) {
-                    runCatching { root.run("setprop $GATE ''") }
+                    runCatching { root.run("setprop $GATE ''") }.also { gateArmedBoot = null }
                 }
                 if (sameImage && decision.reason in listOf(Policy.Reason.PINNED_FAILURE, Policy.Reason.PRIOR_FAILURE,
                         Policy.Reason.OWNERS_NOT_ALIVE, Policy.Reason.ATTEMPT_NOT_IN_PROGRESS)) {
                     prefs().edit().putString("cpBridgeCircuitRevision", bundle.revision)
                         .putString("cpBridgeCircuitIdentity", id?.key.orEmpty()).commit()
-                    runCatching { root.run("setprop $GATE ''") }
+                    runCatching { root.run("setprop $GATE ''") }.also { gateArmedBoot = null }
                 }
                 report("blocked", when {
                     observed.mappedPath != null && !sameImage -> "Sessão anterior preservada; aguardando próximo início"
@@ -430,16 +498,15 @@ object CarPlayBridgeBootstrapManager {
     /** A root-owned admission marker precedes the one probe. A pending/crashed probe is never rerun. */
     private fun ensureInjectorPreflight(bundle: Payload): Boolean {
         if (preflightEnvironment != null && preflightRevision == bundle.revision) return true
-        val attemptId = UUID.randomUUID().toString()
         var stage = "snapshot-before"
         var beforeEvidence: CarPlayResidentProof.Environment? = null
         var afterEvidence: CarPlayResidentProof.Environment? = null
         var versionEvidence = ""
-        fun record(error: Exception? = null) = savePreflightDiagnostic(bundle, attemptId, stage, error,
+        fun record(error: Exception? = null) = savePreflightDiagnostic(bundle, stage, error,
             beforeEvidence, afterEvidence, versionEvidence)
         return try {
             record()
-            val before = parseEnvironment(readSnapshotFields(bundle, attemptId, "before", stage))
+            val before = parseEnvironment(fields(root.run(CarPlayResidentProof.environmentSnapshot(bundle.injector), 15_000)))
             beforeEvidence = before
             val directory = CarPlayResidentProof.preflightDirectory(before.bootId, bundle.revision)
             val receipt = "$directory/success.json"
@@ -511,7 +578,7 @@ object CarPlayBridgeBootstrapManager {
                         """), 15_000).trim()
                     versionEvidence = version
                     stage = "snapshot-after"; record()
-                    val after = parseEnvironment(readSnapshotFields(bundle, attemptId, "after", stage))
+                    val after = parseEnvironment(fields(root.run(CarPlayResidentProof.environmentSnapshot(bundle.injector), 15_000)))
                     afterEvidence = after
                     stage = "compare"; record()
                     CarPlayResidentProof.checkPreflight(before, after, version)
@@ -539,93 +606,25 @@ object CarPlayBridgeBootstrapManager {
     }
 
     /** Bounded private evidence; never a readiness receipt or shared safety payload. */
-    private fun savePreflightDiagnostic(bundle: Payload, attemptId: String, stage: String, error: Exception?,
+    private fun savePreflightDiagnostic(bundle: Payload, stage: String, error: Exception?,
         before: CarPlayResidentProof.Environment?, after: CarPlayResidentProof.Environment?, version: String) = runCatching {
         fun observed(value: CarPlayResidentProof.Environment?) = value?.let {
             JSONObject(CarPlayResidentProof.preflightReceipt(it, bundle.revision)).put("state", "observed")
         } ?: JSONObject.NULL
         val boot = before?.bootId ?: runCatching { File("/proc/sys/kernel/random/boot_id").readText().trim() }.getOrDefault("")
-        // attemptId correlates this record with the same attempt's carplay-fieldcheck-*.json.
-        val packet = JSONObject().put("schema", 1).put("attemptId", attemptId)
-            .put("bootId", boot).put("revision", bundle.revision).put("stage", stage)
+        val packet = JSONObject().put("schema", 1).put("bootId", boot).put("revision", bundle.revision).put("stage", stage)
             .put("elapsedMs", SystemClock.elapsedRealtime()).put("before", observed(before)).put("after", observed(after))
             .put("probeStdout", version.take(512)).put("failed", error != null)
+        if (error != null) packet.put("errorType", error.javaClass.simpleName)
+            .put("errorMessage", error.message.orEmpty().take(2048))
+            .put("rootRawTail", CarPlayBootstrapRoot.rawFailure(error)?.takeLast(16_384) ?: JSONObject.NULL)
+        File(requireNotNull(context).filesDir, "carplay-preflight-state.json").writeText(packet.toString())
         if (error != null) {
-            val rawTail = CarPlayBootstrapRoot.rawFailure(error)
-            // Real exit + signal TEXT from the already-captured tail (no re-run, no guard change);
-            // killedPid stays "unknown" — no direct PID evidence.
-            val ev = CarPlayPreflightFieldDiagnostic.failureEvidence(rawTail)
-            packet.put("errorType", error.javaClass.simpleName)
-                .put("errorMessage", error.message.orEmpty().take(2048))
-                .put("realExit", ev.realExit).put("childSignalText", ev.childSignalText).put("killedPid", ev.killedPid)
-                .put("rootRawTail", rawTail?.takeLast(8_192) ?: JSONObject.NULL)
-        }
-        val dir = requireNotNull(context).filesDir
-        // Independent atomic writes: a state write failure must NOT block the first-failure record.
-        runCatching {
-            CarPlayPreflightFieldDiagnostic.writeAtomicBounded(File(dir, "carplay-preflight-state.json"), packet.toString(), 65_536)
-        }
-        if (error != null) {
-            val first = File(dir, "carplay-preflight-first-failure.json")
+            val first = File(requireNotNull(context).filesDir, "carplay-preflight-first-failure.json")
             val previous = runCatching { JSONObject(first.readText()) }.getOrNull()
-            if (previous == null || previous.optString("bootId") != boot || previous.optString("revision") != bundle.revision) {
-                // Embed THIS attempt's field-check INTO the first-failure record so the set is coherent
-                // and published atomically (one file). Each read is the same-attempt field-check, or an
-                // EXPLICIT "absent" marker — never a stale earlier attempt and never a leftover file.
-                fun fieldcheck(read: String): Any {
-                    val txt = runCatching { File(dir, "carplay-fieldcheck-$read.json").readText() }.getOrNull()
-                    return if (CarPlayPreflightFieldDiagnostic.belongsToAttempt(txt, attemptId))
-                        runCatching { JSONObject(txt) }.getOrDefault(JSONObject().put("state", "unparsable").put("read", read))
-                    else JSONObject().put("state", "absent").put("read", read)
-                }
-                packet.put("fieldcheckBefore", fieldcheck("before")).put("fieldcheckAfter", fieldcheck("after"))
-                // Bound the SERIALIZED envelope by bytes (JSON escapes can inflate the raw tail past
-                // the limit): drop rootRawTail from THIS file if over, keeping the structured evidence.
-                if (packet.toString().toByteArray(Charsets.UTF_8).size > 65_536) packet.remove("rootRawTail")
-                runCatching {
-                    CarPlayPreflightFieldDiagnostic.writeAtomicBounded(first, packet.toString(), 65_536)
-                }
-            }
+            if (previous == null || previous.optString("bootId") != boot || previous.optString("revision") != bundle.revision)
+                first.writeText(packet.toString())
         }
-    }
-
-    /**
-     * Diagnostic-only, bounded. Reads the environment snapshot and records an explicit per-field
-     * check BEFORE parseEnvironment runs checkEnvironment inline, so a rejected read (otherwise
-     * never persisted) becomes understandable. Best-effort: a diagnostic failure is swallowed and
-     * never hides the read's own exception nor releases any gate; the read (root.run) is NOT guarded
-     * here, so its failure propagates exactly as before.
-     *
-     * Temporal note: no extra reads are added (the per-command exits are emitted inline by the
-     * original snapshot). The only added critical-path cost is one small synchronous local file
-     * write per snapshot — bounded, but NOT zero. It runs after the read, so it is outside
-     * readElapsedMs. A stat() failure aborts the snapshot upstream (root.run throws) before this
-     * fieldcheck runs, so fingerprint's readExit here is 0 when present; the fingerprint VALUE
-     * shape (uid 0 / mode 500) is the diagnostic signal for that case.
-     */
-    private fun readSnapshotFields(bundle: Payload, attemptId: String, read: String, stage: String): Map<String, String> {
-        val start = SystemClock.elapsedRealtime()
-        // captureBestEffort: the read's result/exception is authoritative (a read failure
-        // propagates exactly as before, no gate released); only the diagnostic is swallowed.
-        return CarPlayPreflightFieldDiagnostic.captureBestEffort(
-            read = { fields(root.run(CarPlayResidentProof.environmentSnapshot(bundle.injector), 15_000)) },
-            diagnostic = { raw ->
-                val end = SystemClock.elapsedRealtime()
-                val clk = runCatching { Os.sysconf(OsConstants._SC_CLK_TCK) }.getOrDefault(-1L)
-                // Exit codes come from the ORIGINAL read (emitted inline by environmentSnapshot),
-                // not a re-run: re-reading would add ~8s/read to the critical path and could itself
-                // blow the 10s cold window we are diagnosing.
-                val pRc = raw["env_policy_sha_rc"]?.toIntOrNull() ?: -1
-                val iRc = raw["env_injector_sha_rc"]?.toIntOrNull() ?: -1
-                val fRc = raw["env_injector_fingerprint_rc"]?.toIntOrNull() ?: -1
-                val boot = raw["env_boot"]
-                    ?: runCatching { File("/proc/sys/kernel/random/boot_id").readText().trim() }.getOrDefault("")
-                val report = CarPlayPreflightFieldDiagnostic.report(
-                    attemptId, boot, bundle.revision, read, stage, raw, clk, start, end,
-                    iRc, pRc, fRc, CarPlayResidentProof.PATCHED_INJECTOR_SHA, CarPlayResidentProof.INJECTOR_SIZE)
-                val name = if (read == "after") "carplay-fieldcheck-after.json" else "carplay-fieldcheck-before.json"
-                CarPlayPreflightFieldDiagnostic.writeAtomicBounded(File(requireNotNull(context).filesDir, name), report)
-            })
     }
 
     private fun copyVerified(file: File, digest: String, size: Long, input: () -> InputStream) {
@@ -722,7 +721,6 @@ object CarPlayBridgeBootstrapManager {
             true
         """))
         val values = fields(output)
-        val coldRaw = values["cold"] // diag3: raw grep token (yes=cold/rc1, no=warm/rc0, absent/other=null)
         val boot = values["boot"]?.takeIf { it.matches(Regex("[a-f0-9-]{36}")) }
         val pid = values["pid"]?.toIntOrNull()
         val start = startTime(values["stat"].orEmpty(), pid ?: -1)
@@ -732,8 +730,7 @@ object CarPlayBridgeBootstrapManager {
         }
         if (id == null) return Observation(null, null, mapped, JSONObject(), false, 0, 0,
             values["cp_visual"] != "0", values["aa_visual"] != "0",
-            visualEvidenceKnown = values["cp_visual"] in setOf("0", "1") && values["aa_visual"] in setOf("0", "1"),
-            coldRaw = coldRaw)
+            visualEvidenceKnown = values["cp_visual"] in setOf("0", "1") && values["aa_visual"] in setOf("0", "1"))
         val run = id.directory
         val details = root.run(script("""
             printf 'native='; if [ -f ${q("$run/cold-state.json")} ]; then cat ${q("$run/cold-state.json")}; else echo '{}'; fi
@@ -782,12 +779,11 @@ object CarPlayBridgeBootstrapManager {
             .put("replacements", nativeProof.replacements).put("pinned", nativeProof.pinned)
             .put("failure", if (nativeProof.failureAbsent) JSONObject.NULL else "Resident native failure")
             else recordedNative
-        return Observation(id, coldRaw?.let { when (it) { "yes" -> true; "no" -> false; else -> null } },
+        return Observation(id, values["cold"]?.let { when (it) { "yes" -> true; "no" -> false; else -> null } },
             mapped, nativeState, javaProof?.armed == true,
             owner("native_owner"), owner("java_owner"), values["cp_visual"] != "0", values["aa_visual"] != "0",
             nativeProof, javaProof,
-            values["cp_visual"] in setOf("0", "1") && values["aa_visual"] in setOf("0", "1"),
-            coldRaw = coldRaw)
+            values["cp_visual"] in setOf("0", "1") && values["aa_visual"] in setOf("0", "1"))
     }
 
     /** Fresh proof for the non-destructive path only; warm restart never uses this admission. */
@@ -803,8 +799,168 @@ object CarPlayBridgeBootstrapManager {
         return SystemClock.elapsedRealtime()
     }
 
+    /**
+     * Records a cold/clear observation for [ticket], or revokes the lease ([observedAtMs] = 0).
+     * Only for the attempt's own host while it is cold. Once the OEM libs load, nothing renews it
+     * and the lease lapses on its own TTL.
+     */
+    private fun renewColdProof(identity: Identity, ticket: String, observedAtMs: Long): Boolean =
+        synchronized(safetyWriteLock) {
+            val current = activeAttempt
+            if (coldRenewalTicket != ticket || current == null || current.ticket != ticket ||
+                current.identity != identity || current.action != Policy.Action.COLD_ATTACH) {
+                return@synchronized false
+            }
+            activeAttempt = current.copy(coldClearObservedAtMs =
+                if (observedAtMs > 0) maxOf(current.coldClearObservedAtMs, observedAtMs) else 0)
+            // Publish the renewed (or revoked) lease now instead of on the next 500 ms tick.
+            publisher.execute { runCatching { publishSafety() } }
+            true
+        }
+
+    /**
+     * The same check as [refreshColdAttachProof], repeated off the attempt thread while the
+     * native resident arms. One serial observation costs ~1.7 s of the 10 s gate at boot, and
+     * the lease lasts 2.5 s, so it must be kept warm in parallel, not re-taken at release.
+     * It keeps running after the gate release until the host turns warm: the native install
+     * re-reads the packet when the OEM libs load, which can be seconds after the release
+     * (car 11-25 08:03: "Automatic eligibility lost before native preparation"). While the host
+     * is cold no CarPlay session can exist, the same condition the gate relies on.
+     * Renews only on an exact cold/clear sample. Revokes on a visible projection or a different
+     * host. A slow, failed or unknown sample never renews, so the lease just lapses.
+     */
+    private fun startColdProofRenewer(bundle: Payload, identity: Identity, ticket: String,
+        stopAtMs: Long): Thread = Thread({
+        var renewals = 0
+        // Shared with the post-release visibility watcher: the last full probe was known + clear,
+        // and whether it revoked the lease.
+        val visualsClear = java.util.concurrent.atomic.AtomicBoolean(false)
+        val revoked = java.util.concurrent.atomic.AtomicBoolean(false)
+        var watcherStarted = false
+        while (coldRenewalTicket == ticket && SystemClock.elapsedRealtime() < stopAtMs) {
+            val began = SystemClock.elapsedRealtime()
+            // After release the lease must still be fresh whenever the OEM libs load, anywhere from
+            // 1.5 to 30 s later on this unit (11-27: 20:30 +36.8 s, 20:57 +2 s, 21:14 +27 s). Any
+            // slow sample in this loop is a gap: inline full probes still let it lapse at 21:14
+            // (34 renewals, lease 2.5 s old when the libs loaded). So after release this loop only
+            // runs the ~40 ms host check (fastHostCold: cold = no OEM libs, so no session), and the
+            // full visibility probe moves to its own watcher thread, which can still revoke.
+            val released = coldGateReleasedTicket == ticket
+            if (released) {
+                if (!watcherStarted) {
+                    watcherStarted = true
+                    startColdVisibilityWatcher(bundle, identity, ticket, stopAtMs, visualsClear, revoked)
+                }
+                if (revoked.get()) return@Thread
+                val cold = fastHostCold(identity)
+                val done = SystemClock.elapsedRealtime()
+                if (cold == false) {
+                    ClusterPersistentEventLogger.log("carplay_bridge_step", mapOf(
+                        "step" to "host_warm", "pid" to identity.pid, "renewals" to renewals,
+                        "lease_age_ms" to (coldLeaseAgeMs(identity, ticket) ?: -1L),
+                        "elapsed_since_start_ms" to processAgeMs(identity)))
+                    return@Thread
+                }
+                if (cold == true && visualsClear.get() && done - began <= 2_500) {
+                    if (!renewColdProof(identity, ticket, began)) return@Thread
+                    renewals++
+                    Thread.sleep(150)
+                } else Thread.sleep(50)
+                continue
+            }
+            val withVisuals = true
+            val state = runCatching { observe(bundle, minimal = true, includeVisuals = withVisuals) }.getOrNull()
+            val finished = SystemClock.elapsedRealtime()
+            if (state == null || finished - began > 2_500) { Thread.sleep(100); continue }
+            val visible = state.visualEvidenceKnown && (state.cpVisual || state.aaVisual)
+            if (state.id != identity || visible) {
+                renewColdProof(identity, ticket, 0)
+                ClusterPersistentEventLogger.log("carplay_bridge_cold_lease_revoked", mapOf(
+                    "pid" to identity.pid, "same_host" to (state.id == identity), "visible" to visible))
+                return@Thread
+            }
+            if (state.cold == false) {
+                // OEM libs are loaded: the install has run (or is running) on the lease it has.
+                ClusterPersistentEventLogger.log("carplay_bridge_step", mapOf(
+                    "step" to "host_warm", "pid" to identity.pid, "renewals" to renewals,
+                    "lease_age_ms" to (coldLeaseAgeMs(identity, ticket) ?: -1L),
+                    "elapsed_since_start_ms" to processAgeMs(identity)))
+                return@Thread
+            }
+            // Post-release host-only samples renew only while the last full probe was known + clear.
+            visualsClear.set(state.visualEvidenceKnown && !visible)
+            val clear = state.cold == true && state.visualEvidenceKnown &&
+                state.mappedPath.let { it == null || it == bundle.bridge }
+            if (!clear) { Thread.sleep(50); continue }
+            // After release the libs may load mid-sample, so only the sample's start is claimed.
+            val stamp = if (coldGateReleasedTicket == ticket) began else finished
+            if (!renewColdProof(identity, ticket, stamp)) return@Thread
+            if (renewals++ == 0) ClusterPersistentEventLogger.log("carplay_bridge_step", mapOf(
+                "step" to "cold_renewed", "pid" to identity.pid, "observe_ms" to finished - began,
+                "elapsed_since_start_ms" to processAgeMs(identity)))
+        }
+    }, "carplay-cold-lease").apply { isDaemon = true; start() }
+
+    /**
+     * Read-only host check for the post-release renewer through Shizuku's root server: a single
+     * spawn (~30-40 ms here) instead of two telnet root sessions, which took seconds at boot load 15
+     * (car 11-27 21:08: no post-release renewal landed in 2.5 s). True = same boot, pid and start
+     * time, no OEM AirPlay libs mapped; false = libs loaded; null = unknown (never renews).
+     */
+    private fun fastHostCold(identity: Identity): Boolean? = runCatching {
+        val pid = identity.pid
+        val out = br.com.redesurftank.havalshisuku.utils.ShizukuUtils.runCommandAndGetOutput(arrayOf("sh", "-c",
+            "b=\$(cat /proc/sys/kernel/random/boot_id); s=\$(cat /proc/$pid/stat 2>/dev/null) || exit 0; " +
+            "s=\${s##*) }; set -- \$s; shift 19; " +
+            "if grep -qE 'libairplay_ts|libcarplaystack|libcoreutils_ts' /proc/$pid/maps 2>/dev/null; then c=no; " +
+            "elif [ -r /proc/$pid/maps ]; then c=yes; else c=unknown; fi; echo \"cpbfast \$b \$1 \$c\"")).orEmpty()
+        val fields = out.lineSequence().firstOrNull { it.startsWith("cpbfast ") }?.split(' ') ?: return null
+        if (fields.size != 4 || fields[1] != identity.boot || fields[2].toLongOrNull() != identity.start) return null
+        when (fields[3]) { "yes" -> true; "no" -> false; else -> null }
+    }.getOrNull()
+
+    /**
+     * Post-release visibility watcher: the full observation (visibility probe included) every
+     * ~500 ms on its own thread, so its multi-second samples at boot load never stall the lease
+     * renewals. A visible projection, another host or a foreign bridge mapping revokes the lease and
+     * stops the renewer; an unknown probe only pauses renewals; a warm host ends the watch.
+     */
+    private fun startColdVisibilityWatcher(bundle: Payload, identity: Identity, ticket: String,
+        stopAtMs: Long, visualsClear: java.util.concurrent.atomic.AtomicBoolean,
+        revoked: java.util.concurrent.atomic.AtomicBoolean) = Thread({
+        while (coldRenewalTicket == ticket && SystemClock.elapsedRealtime() < stopAtMs && !revoked.get()) {
+            val state = runCatching { observe(bundle, minimal = true, includeVisuals = true) }.getOrNull()
+            if (state == null) { Thread.sleep(200); continue }
+            val visible = state.visualEvidenceKnown && (state.cpVisual || state.aaVisual)
+            val foreign = state.mappedPath.let { it != null && it != bundle.bridge }
+            if (state.id != identity || visible || foreign) {
+                revoked.set(true)
+                renewColdProof(identity, ticket, 0)
+                ClusterPersistentEventLogger.log("carplay_bridge_cold_lease_revoked", mapOf(
+                    "pid" to identity.pid, "same_host" to (state.id == identity), "visible" to visible,
+                    "foreign_mapping" to foreign, "post_release" to true))
+                return@Thread
+            }
+            if (state.cold == false) return@Thread
+            visualsClear.set(state.visualEvidenceKnown)
+            Thread.sleep(500)
+        }
+    }, "carplay-cold-visibility").apply { isDaemon = true; start() }
+
+    private fun coldLeaseAgeMs(identity: Identity, ticket: String): Long? {
+        val current = activeAttempt ?: return null
+        if (current.identity != identity || current.ticket != ticket || current.coldClearObservedAtMs <= 0) return null
+        return SystemClock.elapsedRealtime() - current.coldClearObservedAtMs
+    }
+
     private fun attempt(bundle: Payload, before: Observation, action: Policy.Action) {
         val original = before.id ?: return
+        attemptsStarted++
+        ClusterPersistentEventLogger.log("carplay_bridge_attempt", mapOf(
+            "action" to action.name, "pid" to original.pid, "cold" to before.cold,
+            "elapsed_since_start_ms" to processAgeMs(original)))
+        fun step(name: String, identity: Identity) = ClusterPersistentEventLogger.log("carplay_bridge_step",
+            mapOf("step" to name, "pid" to identity.pid, "elapsed_since_start_ms" to processAgeMs(identity)))
         val attemptTicket = UUID.randomUUID().toString()
         val initialColdProof = if (action == Policy.Action.COLD_ATTACH && before.cold == true &&
             before.visualEvidenceKnown && !before.cpVisual && !before.aaVisual) {
@@ -813,10 +969,9 @@ object CarPlayBridgeBootstrapManager {
         synchronized(safetyWriteLock) {
             if (!inFlight.compareAndSet(false, true)) return
             activeAttempt = ActiveAttempt(original, attemptTicket, action, initialColdProof)
+            coldRenewalTicket = attemptTicket.takeIf { action == Policy.Action.COLD_ATTACH }
         }
         try {
-            traceStart(action, before, attemptTicket, bundle)
-            trace("entry", "initialColdProofSet" to (initialColdProof > 0L))
             check(isAutomaticEnabled())
             check(prefs().edit().putString("cpBridgeAttemptBoot", original.boot)
                 .putString("cpBridgeAttemptRevision", bundle.revision).putString("cpBridgeAttemptPhase", "preparing")
@@ -827,21 +982,19 @@ object CarPlayBridgeBootstrapManager {
             report("preparing", "Preparando a conexão com o cluster")
             // Mount-only work belongs to the existing patch manager. Never start a
             // cold attempt against a different/unmounted service APK.
-            check(root.run("md5sum /vendor/app/TsCarPlayService/TsCarPlayService.apk").trim().startsWith(SERVICE_MD5))
-            trace("post_md5")
+            // Same boot already verified by tick(); a reinstall restarts this process and clears it.
+            if (verifiedServiceBoot != original.boot) {
+                check(root.run("md5sum /vendor/app/TsCarPlayService/TsCarPlayService.apk").trim().startsWith(SERVICE_MD5))
+            }
             // A root-owned atomic marker also survives app death and transport timeouts.
             root.run("mkdir -p ${q("$ROOT/attempts")}; chmod 700 ${q("$ROOT/attempts")}; " +
                 "mkdir ${q(attemptMarker(bundle, original.key))} || exit 1; " +
                 "chmod 700 ${q(attemptMarker(bundle, original.key))}")
-            trace("post_marker")
             val existing = root.run("getprop $GATE").trim()
             val nonce = existing.takeIf { it.matches(Regex("[a-f0-9]{32}")) } ?: UUID.randomUUID().toString().replace("-", "")
             root.run("setprop $GATE $nonce")
-            // diag3: property valid/invalid and equal/changed only — never the nonce value.
-            trace("post_gate", "propertyValid" to existing.matches(Regex("[a-f0-9]{32}")), "propertyChanged" to (nonce != existing))
-            var safetyPresent = false
-            repeat(8) { if (File(INPUT, "safety.json").isFile) { safetyPresent = true; return@repeat }; Thread.sleep(100) }
-            trace("post_safety_wait", "safetyPresent" to safetyPresent)
+            repeat(8) { if (File(INPUT, "safety.json").isFile) return@repeat; Thread.sleep(100) }
+            step("gate_and_safety", original)
             if (action == Policy.Action.COLD_RESTART) {
                 requireFreshSafety(original)
                 val checked = observe(bundle)
@@ -863,23 +1016,22 @@ object CarPlayBridgeBootstrapManager {
             }
             val waitUntil = SystemClock.elapsedRealtime() + 5_000
             var current = before
-            var observeCount = 0
-            while (SystemClock.elapsedRealtime() < waitUntil) {
+            // A cold attach keeps the host it decided on; refreshColdAttachProof below re-checks it
+            // fresh (same identity, still cold, no bridge, visuals clear). Re-reading it here cost
+            // ~1.6 s of the 10 s cold window on this unit. A restart still waits for the new host.
+            while (action != Policy.Action.COLD_ATTACH && SystemClock.elapsedRealtime() < waitUntil) {
                 current = observe(bundle, minimal = true)
-                observeCount++
                 if (current.id != null && (action == Policy.Action.COLD_ATTACH || current.id != original)) break
                 Thread.sleep(80)
             }
-            trace("observe_loop", "observeCount" to observeCount, "finalId" to current.id?.key,
-                "finalCold" to CarPlayColdAttachTrace.coldTri(current.cold), "finalColdRaw" to current.coldRaw)
             val identity = requireNotNull(current.id)
-            trace("precheck_cold", "currentId" to identity.key,
-                "cold" to CarPlayColdAttachTrace.coldTri(current.cold), "coldRaw" to current.coldRaw,
-                "idMatchesOriginal" to (identity == original), "initialColdProofSet" to (initialColdProof > 0L))
             check(current.cold == true && (action == Policy.Action.COLD_ATTACH || identity != original))
-            val coldProof = refreshColdAttachProof(bundle, identity, action)
-            synchronized(safetyWriteLock) {
-                activeAttempt = ActiveAttempt(identity, attemptTicket, action, coldProof)
+            step("host_found", identity)
+            // A cold attach keeps the attempt's own identity and lease: launch() re-observes the
+            // host (cold, unmapped, visuals clear) right before launching and renews it from that.
+            // A separate observation here cost ~1.7 s of the gate. A restart has a new host.
+            if (action != Policy.Action.COLD_ATTACH) synchronized(safetyWriteLock) {
+                activeAttempt = ActiveAttempt(identity, attemptTicket, action, 0)
             }
             check(prefs().edit().putString("cpBridgeAttemptIdentity", identity.key).commit())
             if (identity != original) {
@@ -904,15 +1056,33 @@ object CarPlayBridgeBootstrapManager {
                 chown 1000:1000 ${q("$run/cold-launcher.js")}; chmod 400 ${q("$run/cold-launcher.js")}
                 test "§(sha256sum ${q("$run/cold-launcher.js")} | cut -d' ' -f1)" = ${q(sha(launcher))}
             """))
+            step("launcher_staged", identity)
             requireFreshSafety(identity)
             launch(bundle, identity, "$run/cold-launcher.js", "$run/native-injector.log", coldBudget.proofDeadlineMs)
+            step("launched", identity)
+            if (action == Policy.Action.COLD_ATTACH) {
+                startColdProofRenewer(bundle, identity, attemptTicket, coldBudget.releaseDeadlineMs + 60_000)
+            }
             val proof = awaitResident(bundle, identity, "native", coldBudget.proofDeadlineMs, starting = true)
             check(CarPlayResidentProof.nativeArmed(proof) || CarPlayResidentProof.nativeInstalled(proof)) {
                 "Native resident peer not prepared before gate release"
             }
-            val releaseColdProof = refreshColdAttachProof(bundle, identity, action)
-            if (action == Policy.Action.COLD_ATTACH) synchronized(safetyWriteLock) {
-                activeAttempt = ActiveAttempt(identity, attemptTicket, action, releaseColdProof)
+            step("resident_armed", identity)
+            if (action == Policy.Action.COLD_ATTACH) {
+                // Release on a recent lease: the native install re-reads the packet while the OEM
+                // libs load after release, and nothing extends the lease past that point.
+                // Never at the release command's expense: on a loaded boot the resident armed at
+                // +8.1 s, this wait ran to +9.4 s and the release itself timed out (car 11-27
+                // 21:02). The post-release renewer keeps the lease fresh from here anyway.
+                val waitUntil = minOf(SystemClock.elapsedRealtime() + 1_200, proof.firstElapsedMs + 2_000,
+                    coldBudget.releaseDeadlineMs - 1_500)
+                while ((coldLeaseAgeMs(identity, attemptTicket) ?: Long.MAX_VALUE) > 1_000 &&
+                    SystemClock.elapsedRealtime() < waitUntil) Thread.sleep(40)
+                if (activeAttempt?.hasFreshColdClearProof(SystemClock.elapsedRealtime()) != true) {
+                    check(renewColdProof(identity, attemptTicket, refreshColdAttachProof(bundle, identity, action))) {
+                        "Cold attach lease closed before gate release"
+                    }
+                }
             }
             requireFreshSafety(identity)
             check(CarPlayResidentProof.fresh(proof, SystemClock.elapsedRealtime(), System.currentTimeMillis())) {
@@ -928,7 +1098,11 @@ object CarPlayBridgeBootstrapManager {
                 coldBudget.releaseDeadlineMs, proof.firstElapsedMs) + "setprop $GATE " +
                 UUID.randomUUID().toString().replace("-", ""),
                 CarPlayResidentProof.rootTimeout(coldBudget.releaseDeadlineMs, SystemClock.elapsedRealtime()))
+            coldGateReleasedTicket = attemptTicket
             check(SystemClock.elapsedRealtime() < coldBudget.releaseDeadlineMs) { "Cold gate release completed after its deadline" }
+            ClusterPersistentEventLogger.log("carplay_bridge_gate_released", mapOf(
+                "pid" to identity.pid, "elapsed_since_start_ms" to processAgeMs(identity),
+                "cold_lease_age_ms" to (coldLeaseAgeMs(identity, attemptTicket) ?: -1L)))
             recoverAttempt(bundle, observe(bundle, minimal = true))
             return
         } catch (error: Exception) {
@@ -937,6 +1111,8 @@ object CarPlayBridgeBootstrapManager {
             synchronized(safetyWriteLock) {
                 inFlight.set(false)
                 activeAttempt = null
+                if (coldRenewalTicket == attemptTicket) coldRenewalTicket = null
+                if (coldGateReleasedTicket == attemptTicket) coldGateReleasedTicket = null
             }
         }
     }
@@ -951,7 +1127,16 @@ object CarPlayBridgeBootstrapManager {
         val action = if (prefs().getBoolean("cpBridgeAttemptWarmRestart", false)) {
             Policy.Action.COLD_RESTART
         } else Policy.Action.COLD_ATTACH
-        synchronized(safetyWriteLock) { activeAttempt = ActiveAttempt(identity, attemptTicket, action) }
+        synchronized(safetyWriteLock) {
+            val recovered = ActiveAttempt(identity, attemptTicket, action)
+            val previous = activeAttempt
+            // Exact boot/PID/start/ticket only: keep the lease issued before the gate released, so
+            // the native install can still read an eligible packet while the OEM libs load. It is
+            // never extended here and lapses on its own TTL (marcelofp a4eccf1f).
+            activeAttempt = if (previous != null && previous.publicationKey() == recovered.publicationKey()) {
+                recovered.copy(coldClearObservedAtMs = previous.coldClearObservedAtMs)
+            } else recovered
+        }
         val deadline = prefs().getLong("cpBridgeAttemptDeadlineElapsed", 0)
         check(deadline - SystemClock.elapsedRealtime() in 1L..330_000L)
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -1004,6 +1189,8 @@ object CarPlayBridgeBootstrapManager {
 
     private fun failAttempt(bundle: Payload, error: Exception) {
         Log.e(TAG, "Automatic preparation stopped; published owners are preserved", error)
+        ClusterPersistentEventLogger.log("carplay_bridge_attempt_failed", mapOf(
+            "error" to error.javaClass.simpleName, "message" to error.message.orEmpty().take(160)))
         CarPlayBootstrapRoot.rawFailure(error)?.let { raw -> runCatching {
             // Private, bounded evidence only. Raw console output never enters the
             // shared safety packet, preferences, public events or user-facing text.
@@ -1015,10 +1202,6 @@ object CarPlayBridgeBootstrapManager {
         val failure = JSONObject().put("eligible", false)
             .put("failureType", error.javaClass.simpleName)
             .put("failureMessage", error.message ?: "").put("failureStack", trace)
-        // diag3: snapshot the trace and build the bounded document cheaply BEFORE the critical section; the slow
-        // file persist happens after cancellation (P2) so disk I/O never delays revocation or holds the publisher.
-        val traceSteps = ArrayList(attemptTraceSteps)
-        val coldTraceDoc = runCatching { CarPlayColdAttachTrace.document(attemptTraceHeader, traceSteps) }.getOrNull()
         synchronized(safetyWriteLock) {
             // Preserve a bounded, parsed packet before cancellation overwrites the evidence.
             val priorSafety = runCatching {
@@ -1043,9 +1226,6 @@ object CarPlayBridgeBootstrapManager {
             }.getOrNull()
             failure.put("preFailureSafety", priorSafety ?: JSONObject.NULL)
                 .put("failureElapsedMs", SystemClock.elapsedRealtime()).put("failureWallMs", System.currentTimeMillis())
-            // diag3: compact summary ONLY here (no I/O) so the committed failure packet carries it. The full
-            // trace document is persisted AFTER this critical section — a slow/failed write must not hold the lock.
-            runCatching { failure.put("coldTrace", JSONObject(CarPlayColdAttachTrace.summary(attemptTraceHeader, traceSteps))) }
             publicationGate.cancel(activeAttempt?.ticket ?: prefs().getString("cpBridgeAttemptTicket", ""))
             pendingChallenges.clear()
             startingBindings.clear()
@@ -1057,13 +1237,7 @@ object CarPlayBridgeBootstrapManager {
                 .putString("cpBridgeLastFailure", failure.toString()).commit()
             runCatching { writeSafetyPacketLocked(failure) }
         }
-        runCatching { root.run("setprop $GATE ''") }
-        // diag3 (P2): persist the full bounded trace OUTSIDE the critical section. Best-effort — a slow or failed
-        // write cannot delay the revocation above, hold the publisher, or hide the original failure.
-        coldTraceDoc?.let { doc -> runCatching {
-            CarPlayPreflightFieldDiagnostic.writeAtomicBounded(
-                File(requireNotNull(context).filesDir, "carplay-coldattach-trace.json"), doc, CarPlayColdAttachTrace.MAX_BYTES)
-        } }
+        runCatching { root.run("setprop $GATE ''") }.also { gateArmedBoot = null }
         report("failed", "O preparo foi interrompido; sessão atual preservada")
     }
 
@@ -1098,11 +1272,25 @@ object CarPlayBridgeBootstrapManager {
         deadline: Long? = null) {
         if (deadline != null) CarPlayResidentProof.rootTimeout(deadline, SystemClock.elapsedRealtime())
         val role = if (scriptPath.endsWith("/cold-launcher.js")) "native" else "java"
-        val now = observe(bundle, skipResidentRole = role)
+        // A cold launch on a lease <= 1.5 s old already holds visual-clear evidence, and
+        // requireFreshSafety below still demands an eligible packet from it. Re-running the
+        // visibility probe here cost 1-2 s of the 10 s gate on a loaded boot (car 11-25 18:22).
+        // The host part (identity, cold, unmapped) is always re-read.
+        val leaseCoversVisuals = role == "native" && activeAttempt?.takeIf { it.identity == identity }
+            ?.let { SystemClock.elapsedRealtime() - it.coldClearObservedAtMs in 0..1_500 &&
+                it.hasFreshColdClearProof(SystemClock.elapsedRealtime()) } == true
+        val now = observe(bundle, skipResidentRole = role, includeVisuals = !leaseCoversVisuals)
         check(now.id == identity)
         check(isAutomaticEnabled())
         if (scriptPath.endsWith("/cold-launcher.js")) {
-            check(now.cold == true && now.mappedPath == null && !now.cpVisual && !now.aaVisual)
+            check(now.cold == true && now.mappedPath == null)
+            if (!leaseCoversVisuals) {
+                check(!now.cpVisual && !now.aaVisual)
+                // The same exact cold/clear check refreshColdAttachProof makes: it renews the lease.
+                activeAttempt?.takeIf { it.identity == identity }?.let {
+                    renewColdProof(identity, it.ticket, SystemClock.elapsedRealtime())
+                }
+            }
             requireFreshSafety(identity)
         }
         val execDeadline = deadline ?: minOf(prefs().getLong("cpBridgeAttemptDeadlineElapsed", 0),
@@ -1122,7 +1310,16 @@ object CarPlayBridgeBootstrapManager {
             cp ${q(supervisor.absolutePath)} ${q(remote)} || exit 1
             chown 0:0 ${q(remote)}; chmod 500 ${q(remote)}
             ${deadline?.let { CarPlayResidentProof.deadlineGuard(it) }.orEmpty()}
-            nohup setsid sh ${q(remote)} > ${q("${identity.directory}/$role-supervisor.log")} 2>&1 < /dev/null & :
+            nohup setsid sh ${q(remote)} > ${q("${identity.directory}/$role-supervisor.log")} 2>&1 < /dev/null &
+            cpb_sup=§!
+            cpb_wait=0
+            # No job control here, so the child shares this console's process group: closing the
+            # console now would SIGHUP it if it has not reached setsid yet (car 11-25 08:42: empty
+            # supervisor log, no injector log). Its injector log appears only after setsid.
+            while [ ! -e ${q("${identity.directory}/$role-injector.log")} ] && kill -0 "§cpb_sup" 2>/dev/null && [ "§cpb_wait" -lt 150 ]; do
+              cpb_wait=§((cpb_wait+1)); sleep 0.01
+            done
+            :
         """), deadline?.let { CarPlayResidentProof.rootTimeout(it, SystemClock.elapsedRealtime()) } ?: 5000L)
     }
 
@@ -1209,7 +1406,8 @@ object CarPlayBridgeBootstrapManager {
         val admission = startingBindings["${identity.key}/$role"].takeIf { starting }
         val admissionHash = admission?.let(CarPlayResidentProof::supervisorSha256).orEmpty()
         val supervisorPath = "${identity.directory}/$role-supervisor.sh"
-        val receipts = root.run(identityGuard(identity) + script("""
+        val receipts = try {
+            root.run(identityGuard(identity) + script("""
             cpb_receipts_pending=no
             cpb_startup_attested=no
             if [ ! -f ${q(launchPath)} ] || [ ! -f ${q(exitPath)} ]; then
@@ -1246,7 +1444,12 @@ object CarPlayBridgeBootstrapManager {
             printf '\nexit=%s' "§cpb_exit"
             printf '\nreceipts_pending=%s\n' "§cpb_receipts_pending"
         """) + "\n" + identityGuard(identity) + ":",
-            deadline?.let { CarPlayResidentProof.rootTimeout(it, SystemClock.elapsedRealtime()) } ?: 5000L)
+            // Read-only, so a stuck console costs one poll, not the whole cold window (car 11-25
+            // 08:42: one session never echoed for 5 s while others ran).
+            minOf(deadline?.let { CarPlayResidentProof.rootTimeout(it, SystemClock.elapsedRealtime()) } ?: 5000L, 2_000L))
+        } catch (timeout: CarPlayBootstrapRoot.CommandTimeout) {
+            throw CarPlayResidentProof.Pending("Resident receipt read timed out")
+        }
         val values = fields(receipts)
         if (values["receipts_pending"] == "yes") {
             if (!values["launch"].isNullOrBlank()) {

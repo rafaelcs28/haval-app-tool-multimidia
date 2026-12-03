@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -28,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
+import br.com.redesurftank.havalshisuku.R
 import br.com.redesurftank.App
 import br.com.redesurftank.havalshisuku.R
 import br.com.redesurftank.havalshisuku.ambientlight.AmbientLightService
@@ -37,9 +39,11 @@ import br.com.redesurftank.havalshisuku.managers.ServiceManager
 import coil.compose.AsyncImage
 import br.com.redesurftank.havalshisuku.models.BottomBarState
 import br.com.redesurftank.havalshisuku.models.SharedPreferencesKeys
+import br.com.redesurftank.havalshisuku.utils.BottomBarGeometry
 import br.com.redesurftank.havalshisuku.models.SteeringWheelClimateCommandType
 import br.com.redesurftank.havalshisuku.models.SteeringWheelCustomActionType
 import br.com.redesurftank.havalshisuku.ui.components.AppColors
+import br.com.redesurftank.havalshisuku.ui.components.ServiceChoiceButtons
 import br.com.redesurftank.havalshisuku.ui.components.SettingItem
 import br.com.redesurftank.havalshisuku.ui.components.GroupedSettingsLayout
 import br.com.redesurftank.havalshisuku.ui.components.SettingsGroups
@@ -857,23 +861,15 @@ fun BasicSettingsTab() {
                         ) ?: BottomBarState.BarVersion.OLD.key
                 )
         }
+        var bottomBarSize by remember {
+                mutableStateOf(
+                        prefs.getString(
+                                SharedPreferencesKeys.BOTTOM_BAR_SIZE.key,
+                                BottomBarState.BarSize.NORMAL.key
+                        ) ?: BottomBarState.BarSize.NORMAL.key
+                )
+        }
         var showSwipeUpAppPicker by remember { mutableStateOf(false) }
-        var clusterProjectionOpensDashboard by remember {
-                mutableStateOf(
-                        prefs.getBoolean(
-                                SharedPreferencesKeys.CLUSTER_PROJECTION_OPENS_DASHBOARD.key,
-                                false
-                        )
-                )
-        }
-        var autoMoveProjectionToCluster by remember {
-                mutableStateOf(
-                        prefs.getBoolean(
-                                SharedPreferencesKeys.AUTO_MOVE_PROJECTION_TO_CLUSTER.key,
-                                true
-                        )
-                )
-        }
         var showStartPicker by remember { mutableStateOf(false) }
         var showEndPicker by remember { mutableStateOf(false) }
         var enableSpeedAdjustment by remember {
@@ -969,14 +965,7 @@ fun BasicSettingsTab() {
         var enableHotRouter by remember {
                 mutableStateOf(prefs.getBoolean(SharedPreferencesKeys.ENABLE_HOT_ROUTER.key, false))
         }
-        var viewerClimateHandoff by remember {
-                mutableStateOf(
-                        prefs.getBoolean(
-                                SharedPreferencesKeys.VIEWER_CLIMATE_HANDOFF.key,
-                                false
-                        )
-                )
-        }
+        var hideHvacScreen by remember { mutableStateOf(HvacPanelSuppressor.isHideScreenEnabled()) }
         // ===== Controle de dados móveis do carro (master + regras) =====
         val mdm = br.com.redesurftank.havalshisuku.managers.MobileDataManager
         var mobileControlEnabled by remember { mutableStateOf(mdm.isControlEnabled()) }
@@ -1021,32 +1010,29 @@ fun BasicSettingsTab() {
 
         val settingsList = mutableListOf<SettingItem>()
 
-        if (viewerStatus.supports(ViewerPresencePolicy.API_PRESENT_ONLY)) {
-                // Controles de A/C pelo viewer: enquanto ele estiver ligado ao Impulse, o app de
-                // climatizacao do carro fica desativado e o popup passa a ser o do Haval H6 3D.
-                // So aparece para um viewer que declara saber responder (nivel 2).
-                if (viewerStatus.supports(ViewerPresencePolicy.API_CLIMATE_HANDOFF)) {
-                        settingsList.add(
-                                SettingItem(
-                                        title = "Clima no Launcher",
-                                        group = SettingsGroups.CLIMATE,
-                                        description = "Painel no Launcher; botões físicos mantidos.",
-                                        checked = viewerClimateHandoff,
-                                        onCheckedChange = {
-                                                viewerClimateHandoff = it
-                                                // setFeatureEnabled grava a pref E avisa quem ja
-                                                // esta ligado: o viewer pede a licenca UMA vez, ao
-                                                // conectar, entao gravar a pref aqui e so chamar
-                                                // reconcile nao fazia nada (medido no carro
-                                                // 2026-09-23 -- o toggle ligado e o app de A/C do
-                                                // carro seguia ativo). Desligar devolve o app na
-                                                // hora, sem esperar o viewer desconectar.
-                                                HvacPanelSuppressor.setFeatureEnabled(it)
-                                        }
-                                )
-                        )
-                }
-        } else {
+        // Owner, 2026-11-27: o toggle "Ar-condicionado pelo Haval H6 3D" saiu da tela. O viewer
+        // (Impulse Home) pede a licenca pela API e isso ja e o opt-in (ViewerClimateBridgeService).
+        // No lugar dele, esta opcao mantem o app de A/C do carro desativado o tempo todo.
+        settingsList.add(
+                SettingItem(
+                        title = "Não mostrar a tela do ar-condicionado ao mudar o ar",
+                        group = SettingsGroups.CLIMATE,
+                        description =
+                                "Mantém o app de ar-condicionado do carro desativado, inclusive " +
+                                        "ao mudar pelo volante. Os botões físicos continuam " +
+                                        "funcionando; a aba de A/C da barra lateral deixa de " +
+                                        "abrir a tela enquanto estiver ligado.",
+                        checked = hideHvacScreen,
+                        onCheckedChange = {
+                                hideHvacScreen = it
+                                // pm disable/enable pelo Shizuku: fora da main thread.
+                                Thread { HvacPanelSuppressor.setHideScreenEnabled(it) }.start()
+                        }
+                )
+        )
+
+        // Com o viewer presente nao ha opcao dele nesta tela (ele se configura pela API).
+        if (!viewerStatus.supports(ViewerPresencePolicy.API_PRESENT_ONLY)) {
                 // Uma linha fica visivel de proposito: esconder o grupo inteiro sem deixar rastro e
                 // o que gera "sumiu a opcao do Haval 3D".
                 settingsList.add(
@@ -1055,9 +1041,13 @@ fun BasicSettingsTab() {
                                 group = SettingsGroups.FEATURES,
                                 description =
                                         if (viewerStatus.installedButDisabled)
-                                                "Launcher desativado. Reative em Apps."
+                                                "O app esta instalado, mas desativado neste " +
+                                                        "usuario. Reative-o para usar os controles " +
+                                                        "de ar-condicionado do Haval H6 3D."
                                         else
-                                                "Instale o Launcher em Apps.",
+                                                "Nao instalado. Para usar os controles de " +
+                                                        "ar-condicionado do Haval H6 3D, instale-o " +
+                                                        "pela aba \"Instalar Apps\".",
                                 checked = false,
                                 onCheckedChange = {},
                                 enabled = false,
@@ -2307,11 +2297,14 @@ fun BasicSettingsTab() {
                                                                                 )
                                                                         )
                                                                 val overscan =
-                                                                        prefs.getInt(
-                                                                                SharedPreferencesKeys
-                                                                                        .PERSISTENT_BOTTOM_BAR_OVERSCAN
-                                                                                        .key,
-                                                                                20
+                                                                        BottomBarGeometry.effectiveOverscanDp(
+                                                                                prefs.getInt(
+                                                                                        SharedPreferencesKeys
+                                                                                                .PERSISTENT_BOTTOM_BAR_OVERSCAN
+                                                                                                .key,
+                                                                                        20
+                                                                                ),
+                                                                                BottomBarGeometry.heightDpFromPrefs(prefs)
                                                                         )
                                                                 br.com.redesurftank.havalshisuku
                                                                         .utils.ShizukuUtils
@@ -2631,11 +2624,54 @@ fun BasicSettingsTab() {
                                                                                 )
                                                                 )
 
+                                                                if (bottomBarVersion == BottomBarState.BarVersion.NEW.key) {
+                                                                        Text(
+                                                                                "Tamanho da barra",
+                                                                                color = Color.White,
+                                                                                fontSize = 14.sp
+                                                                        )
+                                                                        BottomBarState.BarSize.entries.forEach { option ->
+                                                                                val selected = bottomBarSize == option.key
+                                                                                Row(
+                                                                                        modifier =
+                                                                                                Modifier.fillMaxWidth()
+                                                                                                        .clickable {
+                                                                                                                bottomBarSize = option.key
+                                                                                                                prefs.edit()
+                                                                                                                        .putString(
+                                                                                                                                SharedPreferencesKeys.BOTTOM_BAR_SIZE.key,
+                                                                                                                                option.key
+                                                                                                                        )
+                                                                                                                        .apply()
+                                                                                                                BottomBarState.barSize = option.key
+                                                                                                        }
+                                                                                                        .padding(vertical = 6.dp),
+                                                                                        verticalAlignment = Alignment.CenterVertically
+                                                                                ) {
+                                                                                        RadioButton(
+                                                                                                selected = selected,
+                                                                                                onClick = null,
+                                                                                                colors =
+                                                                                                        RadioButtonDefaults.colors(
+                                                                                                                selectedColor = AppColors.Primary,
+                                                                                                                unselectedColor = AppColors.TextSecondary
+                                                                                                        )
+                                                                                        )
+                                                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                                                        Column {
+                                                                                                Text(text = option.label, color = Color.White, fontSize = 14.sp)
+                                                                                                Text(text = option.description, color = Color.Gray, fontSize = 12.sp)
+                                                                                        }
+                                                                                }
+                                                                        }
+                                                                        Spacer(modifier = Modifier.height(12.dp))
+                                                                }
+
                                                                 // Swipe-up action
                                                                 Text(
                                                                         "Ao deslizar a barra para cima",
                                                                         color = Color.White,
-                                                                        fontSize = ImpulseTextSizes.Label
+                                                                        fontSize = 16.sp
                                                                 )
                                                                 Spacer(
                                                                         modifier =
@@ -2643,98 +2679,20 @@ fun BasicSettingsTab() {
                                                                                         6.dp
                                                                                 )
                                                                 )
-                                                                BottomBarState.SwipeUpAction.entries
-                                                                        .forEach { option ->
-                                                                                val selected =
-                                                                                        swipeUpAction ==
-                                                                                                option.key
-                                                                                Row(
-                                                                                        modifier =
-                                                                                                Modifier.fillMaxWidth()
-                                                                                                        .clickable {
-                                                                                                                swipeUpAction =
-                                                                                                                        option.key
-                                                                                                                prefs.edit()
-                                                                                                                        .putString(
-                                                                                                                                SharedPreferencesKeys
-                                                                                                                                        .BOTTOM_BAR_SWIPE_UP_ACTION
-                                                                                                                                        .key,
-                                                                                                                                option.key
-                                                                                                                        )
-                                                                                                                        .apply()
-                                                                                                                BottomBarState
-                                                                                                                        .swipeUpAction =
-                                                                                                                        option.key
-                                                                                                                if (option ==
-                                                                                                                                BottomBarState
-                                                                                                                                        .SwipeUpAction
-                                                                                                                                        .CUSTOM_APP
-                                                                                                                ) {
-                                                                                                                        showSwipeUpAppPicker =
-                                                                                                                                true
-                                                                                                                }
-                                                                                                        }
-                                                                                                        .padding(
-                                                                                                                vertical =
-                                                                                                                        6.dp
-                                                                                                        ),
-                                                                                        verticalAlignment =
-                                                                                                Alignment
-                                                                                                        .CenterVertically
-                                                                                ) {
-                                                                                        RadioButton(
-                                                                                                selected =
-                                                                                                        selected,
-                                                                                                onClick =
-                                                                                                        null,
-                                                                                                colors =
-                                                                                                        RadioButtonDefaults
-                                                                                                                .colors(
-                                                                                                                        selectedColor =
-                                                                                                                                AppColors
-                                                                                                                                        .Primary,
-                                                                                                                        unselectedColor =
-                                                                                                                                AppColors
-                                                                                                                                        .TextSecondary
-                                                                                                                )
-                                                                                        )
-                                                                                        Spacer(
-                                                                                                modifier =
-                                                                                                        Modifier.width(
-                                                                                                                8.dp
-                                                                                                        )
-                                                                                        )
-                                                                                        Column {
-                                                                                                Text(
-                                                                                                        option.label,
-                                                                                                        color =
-                                                                                                                Color.White,
-                                                                                                        fontSize =
-                                                                                                                ImpulseTextSizes.Label
-                                                                                                )
-                                                                                                if (option ==
-                                                                                                                BottomBarState
-                                                                                                                        .SwipeUpAction
-                                                                                                                        .CUSTOM_APP &&
-                                                                                                                selected
-                                                                                                ) {
-                                                                                                        Text(
-                                                                                                                if (swipeUpPackage
-                                                                                                                                .isBlank()
-                                                                                                                )
-                                                                                                                        "Toque para escolher um app"
-                                                                                                                else
-                                                                                                                        swipeUpPackage,
-                                                                                                                color =
-                                                                                                                        AppColors
-                                                                                                                                .Primary,
-                                                                                                                fontSize =
-                                                                                                                        ImpulseTextSizes.BodyCompact
-                                                                                                        )
-                                                                                                }
-                                                                                        }
+                                                                ServiceChoiceButtons(
+                                                                        selected = BottomBarState.SwipeUpAction.effective(swipeUpAction, swipeUpPackage),
+                                                                        customPackage = swipeUpPackage,
+                                                                        onSelect = { option ->
+                                                                                swipeUpAction = option.key
+                                                                                prefs.edit()
+                                                                                        .putString(SharedPreferencesKeys.BOTTOM_BAR_SWIPE_UP_ACTION.key, option.key)
+                                                                                        .apply()
+                                                                                BottomBarState.swipeUpAction = option.key
+                                                                                if (option == BottomBarState.SwipeUpAction.CUSTOM_APP) {
+                                                                                        showSwipeUpAppPicker = true
                                                                                 }
                                                                         }
+                                                                )
 
                                                                 if (showSwipeUpAppPicker) {
                                                                         AppPickerDialog(
@@ -2766,113 +2724,8 @@ fun BasicSettingsTab() {
                                                 }
                                         } else null
                         ),
-                        SettingItem(
-                                title = "Mover navegação para o cluster ao iniciar",
-                                description =
-                                        "Envia Android Auto ou CarPlay ao cluster. Selecione antes em Telas.",
-                                checked = autoMoveProjectionToCluster,
-                                onCheckedChange = { checked ->
-                                        autoMoveProjectionToCluster = checked
-                                        prefs.edit()
-                                                .putBoolean(
-                                                        SharedPreferencesKeys
-                                                                .AUTO_MOVE_PROJECTION_TO_CLUSTER
-                                                                .key,
-                                                        checked
-                                                )
-                                                .apply()
-                                        if (!checked) {
-                                                prefs.edit()
-                                                        .remove("desiredAndroidAutoDisplayId")
-                                                        .remove("desiredCarPlayDisplayId")
-                                                        .apply()
-                                        }
-                                },
-                                alwaysShowCustomContent = true,
-                                customContent = {
-                                        Column(
-                                                verticalArrangement =
-                                                        Arrangement.spacedBy(12.dp)
-                                        ) {
-                                                Row(
-                                                        modifier =
-                                                                Modifier.fillMaxWidth(),
-                                                        horizontalArrangement =
-                                                                Arrangement
-                                                                        .SpaceBetween,
-                                                        verticalAlignment =
-                                                                Alignment
-                                                                        .CenterVertically
-                                                ) {
-                                                        Column(
-                                                                modifier =
-                                                                        Modifier.weight(
-                                                                                1f
-                                                                        )
-                                                        ) {
-                                                                Text(
-                                                                        "Abrir Impulse Drive na projeção do cluster",
-                                                                        color =
-                                                                                ImpTokens.TextPrimary,
-                                                                        fontSize =
-                                                                                ImpulseTextSizes.Body,
-                                                                        fontWeight =
-                                                                                ImpulseTextWeights.Label
-                                                                )
-                                                                Text(
-                                                                        "Ao iniciar Android Auto ou CarPlay no cluster",
-                                                                        color =
-                                                                                ImpTokens.TextSecondary,
-                                                                        fontSize =
-                                                                                ImpulseTextSizes.Label,
-                                                                        fontWeight =
-                                                                                ImpulseTextWeights.Body
-                                                                )
-                                                        }
-                                                        Switch(
-                                                                checked =
-                                                                        clusterProjectionOpensDashboard,
-                                                                onCheckedChange = { checked ->
-                                                                        clusterProjectionOpensDashboard =
-                                                                                checked
-                                                                        prefs.edit()
-                                                                                .putBoolean(
-                                                                                        SharedPreferencesKeys
-                                                                                                .CLUSTER_PROJECTION_OPENS_DASHBOARD
-                                                                                                .key,
-                                                                                        checked
-                                                                                )
-                                                                                .apply()
-                                                                },
-                                                                modifier =
-                                                                        Modifier.scale(
-                                                                                0.9f
-                                                                        ),
-                                                                colors =
-                                                                        SwitchDefaults
-                                                                                .colors(
-                                                                                        checkedThumbColor =
-                                                                                                AppColors
-                                                                                                        .TextPrimary,
-                                                                                        checkedTrackColor =
-                                                                                                AppColors
-                                                                                                        .Primary,
-                                                                                        uncheckedThumbColor =
-                                                                                                AppColors
-                                                                                                        .TextSecondary,
-                                                                                        uncheckedTrackColor =
-                                                                                                AppColors
-                                                                                                        .ButtonSecondary,
-                                                                                        uncheckedBorderColor =
-                                                                                                Color.Transparent,
-                                                                                        checkedBorderColor =
-                                                                                                Color.Transparent
-                                                                                )
-                                                        )
-                                                }
-                                        }
-                                }
-                        ),
+                        // "Abrir Impulse Drive na projeção do cluster" virou "Iniciar serviço na
+                        // projeção no cluster" e mudou para a aba Telas (owner, 2026-12-03).
                         SettingItem(
                                 title = "Desativar AVAS",
                                 group = SettingsGroups.SAFETY,
@@ -3066,6 +2919,11 @@ fun BasicSettingsTab() {
                                                                         doubleAction = steeringWheelButton1ActionDouble,
                                                                         longAction = steeringWheelButton1ActionLong
                                                                 )
+                                                                SteeringNativePreservationWarning(
+                                                                        shortAction = steeringWheelButton1Action,
+                                                                        doubleAction = steeringWheelButton1ActionDouble,
+                                                                        longAction = steeringWheelButton1ActionLong
+                                                                )
                                                                 SteeringActionPicker(
                                                                         label = "Toque curto",
                                                                         actionKey = steeringWheelButton1Action,
@@ -3198,6 +3056,11 @@ fun BasicSettingsTab() {
                                                                         "Botão 2",
                                                                         color = Color.White,
                                                                         fontSize = ImpulseTextSizes.Label
+                                                                )
+                                                                SteeringNativePreservationWarning(
+                                                                        shortAction = steeringWheelButton2Action,
+                                                                        doubleAction = steeringWheelButton2ActionDouble,
+                                                                        longAction = steeringWheelButton2ActionLong
                                                                 )
                                                                 SteeringNativePreservationWarning(
                                                                         shortAction = steeringWheelButton2Action,

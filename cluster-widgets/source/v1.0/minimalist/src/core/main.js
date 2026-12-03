@@ -18,6 +18,7 @@ import { loadPrefIn, savePref } from '../../../shared/utils/preferences.js';
 import { bridge } from '../../../shared/bridge/ThemeBridgeAdapter.js';
 import { translateFriendlyValue, FRIENDLY_KEY_TO_CAN_KEY, KEYS, getLabel } from '../../../shared/car/carConstants.js';
 import { createGraphTelemetryHandler, getAdjustedSpeed } from '../../../shared/car/carDerivations.js';
+import { hostOwnsTurnByTurn } from '../../../shared/tbt/tbtOwner.js';
 
 const acFocusPreference = createAcFocusPreference(() => window.Android);
 let acFocusTouched = false;
@@ -102,6 +103,7 @@ function isProjectionMapDisplayActive() {
     return get('projectionMirrorInDash') === true ||
         get('carPlayInDash') === true ||
         get('aaClusterInDash') === true ||
+        get('carPlayClusterInDash') === true ||
         get('projectionPreparingD3') === true;
 }
 
@@ -208,6 +210,23 @@ function getProjectionKeepSlugs() {
 // bottomBarVisibility with either a stored value or the theme.xml default, and after
 // that the two are indistinguishable. An empty getPreference means the user has never
 // saved the new setting, which is the only case where the old pair still speaks for them.
+// theme.xml combo "Nenhum, Carro, Texto, 4x4" -> class slug. Unknown values fall
+// back to the car drawing, the style every install had before the combo existed.
+const TRACTION_STYLES = { nenhum: 'none', carro: 'car', texto: 'text', '4x4': '4x4' };
+
+function getTractionStyle() {
+    const raw = get('tractionIconStyle');
+    return (typeof raw === 'string' && TRACTION_STYLES[raw.trim().toLowerCase()]) || 'car';
+}
+
+// tractionIconStyle replaced the show_traction_icon on/off switch. Someone who had
+// switched it off keeps it off, unless they have already picked a style.
+function migrateLegacyTractionSetting() {
+    if (bridge.getPreference('tractionIconStyle', '') !== '') return;
+    const legacy = bridge.getPreference('showTractionIcon', '');
+    if (legacy === 'false' || legacy === '0') setState('tractionIconStyle', 'Nenhum');
+}
+
 function migrateLegacyBarSettings() {
     if (bridge.getPreference('bottomBarVisibility', '') !== '') return;
 
@@ -373,6 +392,8 @@ function render() {
             !c.startsWith('keep-') &&
             c !== 'hide-regen-icon' &&
             c !== 'hide-rpm-icon' &&
+            c !== 'hide-traction-icon' &&
+            !c.startsWith('traction-style-') &&
             c !== 'nav-mask-reduced' &&
             c !== 'nav-mask-clean' &&
             c !== 'nav-mask-default' &&
@@ -437,8 +458,11 @@ function render() {
         if (get('showRpmIcon') === false) {
             classes.push('hide-rpm-icon');
         }
-        if (get('showTractionIcon') === false) {
+        const tractionStyle = getTractionStyle();
+        if (tractionStyle === 'none') {
             classes.push('hide-traction-icon');
+        } else {
+            classes.push('traction-style-' + tractionStyle);
         }
         const isProjActive = isProjectionMapDisplayActive();
         const appInDashVal = get('appInDash');
@@ -624,7 +648,7 @@ subscribe('clusterEnabled', render);
 subscribe('mapInDash', render);
 subscribe('showRegenIcon', render);
 subscribe('showRpmIcon', render);
-subscribe('showTractionIcon', render);
+subscribe('tractionIconStyle', render);
 render();
 
 
@@ -1195,19 +1219,19 @@ async function initMinimalistBridge() {
     bindSetting('projectionKeepVisible', 'Gauges, Hora, Marcha, HEV, Regen');
     bindSetting('showRegenIcon', true);
     bindSetting('showRpmIcon', true);
-    bindSetting('showTractionIcon', true);
+    bindSetting('tractionIconStyle', 'Carro');
     bindSetting('navigationDisplayMode', 'Clean');
-    // The turn-by-turn card (owner, 2026-10-25); the app has its own switch for every theme too.
-    bindSetting('showNavigationCard', true);
     bindSetting('appDisplayMode', 'Reduzido');
     bindSetting('display', 'Normal');
 
     migrateLegacyBarSettings();
+    migrateLegacyTractionSetting();
     render();
 
     subscribe('carPlayInDash', render);
     subscribe('projectionMirrorInDash', render);
     subscribe('aaClusterInDash', render);
+    subscribe('carPlayClusterInDash', render);
     subscribe('projectionPreparingD3', render);
     subscribe('appInDash', render);
     subscribe('clusterBackground', render);
@@ -1235,6 +1259,17 @@ async function initMinimalistBridge() {
         setAaClusterMapEnabled(normalized === 'active');
     }
 
+    // Same request for CarPlay: the host answers with control('carPlayClusterInDash', ...).
+    let lastCarPlaySession = null;
+    function handleCarPlaySession(value) {
+        const normalized = String(value || '').trim().toLowerCase();
+        if (normalized === lastCarPlaySession) return;
+        lastCarPlaySession = normalized;
+        if (window.Android && typeof window.Android.setCarPlayClusterMapEnabled === 'function') {
+            window.Android.setCarPlayClusterMapEnabled(normalized === 'active');
+        }
+    }
+
     function parseNavigationDirections(raw) {
         if (raw == null || raw === '') return { active: false };
         if (typeof raw === 'object') return raw;
@@ -1245,11 +1280,18 @@ async function initMinimalistBridge() {
         }
     }
 
+    // Impulse draws the turn-by-turn card when it can (theme.xml <TurnByTurn owner="host"/>,
+    // bridge 1.0.3): this theme then has no card, so it neither needs nor seeds those keys.
+    const hostTurnByTurn = hostOwnsTurnByTurn(window.Android);
     bridge.subscribe(
-        [KEYS.APP_ANDROID_AUTO_SESSION, KEYS.APP_NAVIGATION_DIRECTIONS, KEYS.APP_NAVIGATION_RADAR],
+        hostTurnByTurn
+            ? [KEYS.APP_ANDROID_AUTO_SESSION, KEYS.APP_CARPLAY_SESSION]
+            : [KEYS.APP_ANDROID_AUTO_SESSION, KEYS.APP_CARPLAY_SESSION, KEYS.APP_NAVIGATION_DIRECTIONS, KEYS.APP_NAVIGATION_RADAR],
         (key, value) => {
             if (key === KEYS.APP_ANDROID_AUTO_SESSION) {
                 handleAndroidAutoSession(value);
+            } else if (key === KEYS.APP_CARPLAY_SESSION) {
+                handleCarPlaySession(value);
             } else if (key === KEYS.APP_NAVIGATION_DIRECTIONS) {
                 setState('navigationDirections', parseNavigationDirections(value));
             } else if (key === KEYS.APP_NAVIGATION_RADAR) {
@@ -1259,8 +1301,11 @@ async function initMinimalistBridge() {
         }
     );
     handleAndroidAutoSession(bridge.getCarData(KEYS.APP_ANDROID_AUTO_SESSION));
-    setState('navigationDirections', parseNavigationDirections(bridge.getCarData(KEYS.APP_NAVIGATION_DIRECTIONS)));
-    setState('radarAlert', parseNavigationDirections(bridge.getCarData(KEYS.APP_NAVIGATION_RADAR)));
+    handleCarPlaySession(bridge.getCarData(KEYS.APP_CARPLAY_SESSION));
+    if (!hostTurnByTurn) {
+        setState('navigationDirections', parseNavigationDirections(bridge.getCarData(KEYS.APP_NAVIGATION_DIRECTIONS)));
+        setState('radarAlert', parseNavigationDirections(bridge.getCarData(KEYS.APP_NAVIGATION_RADAR)));
+    }
 
     // Seed One-Pedal / HEV reserve from the live cache so the first paint matches
     // the car even before card-entry control() or a subscribe echo arrives.

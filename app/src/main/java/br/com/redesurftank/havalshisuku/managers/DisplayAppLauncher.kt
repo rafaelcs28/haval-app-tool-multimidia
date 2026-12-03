@@ -869,12 +869,13 @@ object DisplayAppLauncher {
         Log.w(TAG, "[$reason] Desired Android Auto display set to $displayId")
     }
 
-    fun isAutoMoveProjectionToClusterEnabled(): Boolean {
-        return getPrefs().getBoolean(
-            br.com.redesurftank.havalshisuku.models.SharedPreferencesKeys.AUTO_MOVE_PROJECTION_TO_CLUSTER.key,
-            true
-        )
-    }
+    /**
+     * Always false since the "Mover navegação para o cluster ao iniciar" setting was removed
+     * (owner, 2026-11-27): the AA map Service and the CarPlay cluster flow own D3 now, so the
+     * startup auto-launch never moves the full AA/CarPlay projection there. An explicit
+     * send-to-display from the UI is unaffected (see [resolveAutoLaunchConfig]).
+     */
+    fun isAutoMoveProjectionToClusterEnabled(): Boolean = false
 
     /**
      * Gate for the startup auto-launch only (InstrumentProjector2.triggerAutoLaunch).
@@ -888,8 +889,8 @@ object DisplayAppLauncher {
      * UI must still be able to put projection on the cluster. The setting only covers the
      * automatic move at start.
      *
-     * Coerces a copy instead of rewriting the stored config, so switching the setting back
-     * on restores cluster launch with no reconfiguration.
+     * Coerces a copy instead of rewriting the stored config, so the stored D3 choice is kept
+     * as it was.
      */
     fun resolveAutoLaunchConfig(config: DisplayAppConfig): DisplayAppConfig {
         if (config.displayId != 3) return config
@@ -899,7 +900,7 @@ object DisplayAppLauncher {
         Log.w(
             TAG,
             "[AUTO_LAUNCH_CLUSTER_GATE] ${config.packageName} configured for D3 but " +
-                    "autoMoveProjectionToCluster is off; auto-launching on D0 instead"
+                    "auto-move to the cluster is retired; auto-launching on D0 instead"
         )
         return config.copy(displayId = 0)
     }
@@ -2827,8 +2828,8 @@ object DisplayAppLauncher {
             }
         }
         if (displayId == 0) {
-            // End at the bottom bar's top edge, not under it (the bar is 60 dp; the
-            // system overscan is only the 20 dp touch margin). The AA App patch
+            // End at the bottom bar's top edge, not under it (the bar is 60 dp, 90 in the
+            // large size; by default the system overscan is 40 dp less). The AA App patch
             // (v2.7) keeps this window height, so the projection ends here.
             val bar = br.com.redesurftank.havalshisuku.services.BottomBarService.occupiedHeightPx()
             if (bar in 1 until res.second) return intArrayOf(0, 0, res.first, res.second - bar)
@@ -8756,7 +8757,19 @@ object DisplayAppLauncher {
 
     private data class BarSettings(val overscan: Int, val yOffset: Int)
 
+    /**
+     * Overscan of a Display 0 app in px. Stored values refer to the standard 60 dp bar; while a
+     * taller bar is up, apps with an overscan give up the extra height too.
+     */
     private fun getOverscanForPackage(packageName: String): Int {
+        val stored = getStoredOverscanForPackage(packageName)
+        if (stored <= 0 || !BottomBarState.isVisible) return stored
+        val extraDp = BottomBarState.barHeightDp -
+            br.com.redesurftank.havalshisuku.utils.BottomBarGeometry.STANDARD_HEIGHT_DP
+        return stored + (extraDp * App.getContext().resources.displayMetrics.density).toInt()
+    }
+
+    private fun getStoredOverscanForPackage(packageName: String): Int {
         val prefs = getPrefs()
         val density = App.getContext().resources.displayMetrics.density
 
@@ -9055,22 +9068,19 @@ object DisplayAppLauncher {
         }
     }
 
-    /** Dedicated uncached AM sample; it never holds the shared stack-cache lock while shell runs. */
-    internal fun readCarPlayCleanMapTasks(startedAt: Long): br.com.redesurftank.havalshisuku.experimental.CarPlayCleanMapTaskRead {
+    /** Single cached AM sample with its original monotonic age; caller must run off the UI thread. */
+    internal fun readCarPlayCleanMapTasks(): br.com.redesurftank.havalshisuku.experimental.CarPlayCleanMapTaskObservation {
         check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
-        require(startedAt >= 0 && startedAt <= SystemClock.elapsedRealtime())
-        val raw = ShizukuUtils.runCommandAndGetOutput(arrayOf("sh", "-c", "am stack list 2>&1"))
-        val completedAt = SystemClock.elapsedRealtime()
-        val observation = if (completedAt - startedAt <= CARPLAY_CLEAN_MAP_MAX_READ_MS) {
-            br.com.redesurftank.havalshisuku.experimental.CarPlayCleanMapTaskObservation.parse(raw, startedAt)
-        } else {
-            br.com.redesurftank.havalshisuku.experimental.CarPlayCleanMapTaskObservation.unknown()
+        synchronized(stackListCacheLock) {
+            val raw = getStackList()
+            val sourceAt = cachedStackListObservedAtMs
+            if (sourceAt <= 0 || cachedStackList !== raw) {
+                return br.com.redesurftank.havalshisuku.experimental.CarPlayCleanMapTaskObservation.unknown()
+            }
+            return br.com.redesurftank.havalshisuku.experimental.CarPlayCleanMapTaskObservation.parse(
+                raw, sourceAt)
         }
-        return br.com.redesurftank.havalshisuku.experimental.CarPlayCleanMapTaskRead(
-            observation, startedAt, completedAt)
     }
-
-    private const val CARPLAY_CLEAN_MAP_MAX_READ_MS = 1_000L
 
     private data class StackInfo(val stackId: Int, val windowingMode: String, val isFreeform: Boolean)
     private data class StackTaskInfo(

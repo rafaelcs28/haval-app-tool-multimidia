@@ -591,6 +591,21 @@ public class ServiceManager {
         }
     }
 
+    /**
+     * Durable marker for the moment steering keys start reaching Impulse; presses before it are
+     * only visible in the boot prestart trace (discovery, see PLAN-BOOT-BACK-AND-SHIZUKU-2026-12-02).
+     */
+    private void onInputListenerRegistered(String mode) {
+        logPersistentClusterEvent(
+                "input_listener_registered",
+                persistentEventDetails(
+                        "mode", mode,
+                        "uptimeMs", SystemClock.elapsedRealtime()
+                )
+        );
+        br.com.redesurftank.havalshisuku.diagnostics.BootPrestartTrace.captureOnceAsync("input_listener_registered");
+    }
+
     private void logPersistentClusterEvent(String event, String detail) {
         ClusterPersistentEventLogger.logText(event, detail);
     }
@@ -676,6 +691,8 @@ public class ServiceManager {
         timeInitialized = SystemClock.uptimeMillis();
         AndroidAutoClusterController.INSTANCE.start();
         br.com.redesurftank.havalshisuku.services.AndroidAutoNavigationMonitor.INSTANCE.start(context);
+        br.com.redesurftank.havalshisuku.navigation.CarPlayNavigationMonitor.INSTANCE.start(context);
+        br.com.redesurftank.havalshisuku.navigation.CarPlayClusterController.INSTANCE.start();
 
         Log.w(TAG, "Starting SimulatorGateway");
         try {
@@ -1147,6 +1164,7 @@ public class ServiceManager {
                                                     "InputService listener registered keyCodes="
                                                             + Arrays.toString(INPUT_LISTENER_KEY_CODES)
                                             );
+                                            onInputListenerRegistered("explicit");
                                         } catch (Exception e) {
                                             Log.e(
                                                     TAG,
@@ -1159,6 +1177,7 @@ public class ServiceManager {
                                                         inputListener
                                                 );
                                                 Log.w(TAG, "InputService wildcard listener registered");
+                                                onInputListenerRegistered("wildcard_fallback");
                                             } catch (Exception fallbackError) {
                                                 Log.e(TAG, "InputService wildcard listener registration failed", fallbackError);
                                             }
@@ -1288,6 +1307,8 @@ public class ServiceManager {
         servicesInitialized = true;
         AndroidAutoClusterController.INSTANCE.start();
         br.com.redesurftank.havalshisuku.services.AndroidAutoNavigationMonitor.INSTANCE.start(context);
+        br.com.redesurftank.havalshisuku.navigation.CarPlayNavigationMonitor.INSTANCE.start(context);
+        br.com.redesurftank.havalshisuku.navigation.CarPlayClusterController.INSTANCE.start();
         br.com.redesurftank.havalshisuku.hud.HudOverlayController.INSTANCE.start();
         br.com.redesurftank.havalshisuku.radar.RadarManager.INSTANCE.start();
         // GPS trail for the dashcam clips (local only, 72 h). Records only while its switch is on.
@@ -2413,8 +2434,8 @@ public class ServiceManager {
             return;
         }
 
-        // While the viewer holds the climate lease the OEM app is ALREADY disabled and must stay
-        // that way. Without this, the resume below would run `pm enable` 300 ms after the first
+        // While a climate lease is held (viewer, or the user's "hide the A/C screen" option) the OEM
+        // app is ALREADY disabled and must stay that way. Without this, the resume below would run `pm enable` 300 ms after the first
         // climate write from a theme and hand the car's popup back mid-hand-off.
         boolean shouldSuspend = isHvacCommand && !HvacPanelSuppressor.INSTANCE.isHeld();
         if (shouldSuspend) {
@@ -2524,8 +2545,14 @@ public class ServiceManager {
         }
 
         resumeHvacRunnable = () -> {
-            Log.w(TAG, "Resuming HVAC app after inactivity");
-            ShizukuUtils.runCommandAndGetOutput(new String[]{"pm", "enable", HVAC_PACKAGE_NAME});
+            // A lease taken while this was pending (the user's "hide the A/C screen" option, or the
+            // viewer) owns the OEM app now: re-enabling here would hand the popup back.
+            if (HvacPanelSuppressor.INSTANCE.isHeld()) {
+                Log.w(TAG, "Skipping HVAC resume: suppression lease is held");
+            } else {
+                Log.w(TAG, "Resuming HVAC app after inactivity");
+                ShizukuUtils.runCommandAndGetOutput(new String[]{"pm", "enable", HVAC_PACKAGE_NAME});
+            }
             isHvacSuspended = false;
             resumeHvacRunnable = null;
         };

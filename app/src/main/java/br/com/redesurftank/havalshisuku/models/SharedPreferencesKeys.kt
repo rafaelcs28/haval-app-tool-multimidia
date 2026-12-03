@@ -416,9 +416,20 @@ enum class SharedPreferencesKeys(val key: String, val description: String) {
             "Pacote do app aberto ao deslizar a barra para cima"
     ),
     BOTTOM_BAR_VERSION("bottomBarVersion", "Versão da barra inferior (old/new)"),
+    BOTTOM_BAR_SIZE("bottomBarSize", "Tamanho da barra inferior v2 (normal/large)"),
+    // On/off of "Iniciar serviço na projeção no cluster" (boolean, so stealth mode turns it off).
+    // Which service: CLUSTER_PROJECTION_START_ACTION, a BottomBarState.SwipeUpAction key.
     CLUSTER_PROJECTION_OPENS_DASHBOARD(
             "clusterProjectionOpensDashboard",
-            "Abrir o Impulse Drive quando a projeção inicia no cluster"
+            "Iniciar serviço na projeção no cluster"
+    ),
+    CLUSTER_PROJECTION_START_ACTION(
+            "clusterProjectionStartAction",
+            "Serviço aberto quando a projeção inicia no cluster"
+    ),
+    CLUSTER_PROJECTION_START_PACKAGE(
+            "clusterProjectionStartPackage",
+            "Pacote do app aberto quando a projeção inicia no cluster"
     ),
     BOTTOM_BAR_OVERRIDES("bottomBarOverrides", "Overrides de aplicativos salvos (JSON)"),
     BOTTOM_BAR_SHOW_PROJECTION_SHORTCUT(
@@ -436,6 +447,8 @@ enum class SharedPreferencesKeys(val key: String, val description: String) {
             "startupAppMainDisplay",
             "App que abre na tela principal ao ligar o carro"
     ),
+    // Legado (owner, 2026-11-27): o toggle saiu da tela e nada mais le esta pref. O viewer que
+    // declara API_CLIMATE_HANDOFF e pede a licenca ja e o opt-in (ViewerClimateBridgeService).
     VIEWER_CLIMATE_HANDOFF(
             "viewerClimateHandoff",
             "Usar os controles de ar-condicionado do Haval H6 3D no lugar do popup do carro"
@@ -446,6 +459,13 @@ enum class SharedPreferencesKeys(val key: String, val description: String) {
     HVAC_SUPPRESSED_BY_APP(
             "hvacSuppressedByApp",
             "Estado interno da suspensao do app de ar-condicionado do carro"
+    ),
+    // Owner, 2026-11-27: mantem o app de A/C do carro desativado o tempo todo, para o popup do
+    // carro nao aparecer ao mudar o ar (inclusive pelo volante). E um holder do
+    // HvacPanelSuppressor, entao o suspend/resume do ServiceManager.updateData nao o reabilita.
+    HIDE_HVAC_SCREEN(
+            "hideHvacScreen",
+            "Nao mostrar a tela do ar-condicionado do carro ao mudar o ar"
     ),
     AA_PATCH_AUTO_MOUNT("aaPatchAutoMount", "Habilitar montagem automática dos patches do Android Auto ao iniciar"),
     // The cluster map Service. Mounted with the App patch only while Android Auto is
@@ -485,10 +505,25 @@ enum class SharedPreferencesKeys(val key: String, val description: String) {
     HUD_COLOR_ROUTE("hudColorRoute", "HUD: cor da rota/seta do mapa"),
     HUD_COLOR_TEXT("hudColorText", "HUD: cor padrão do texto e ícones"),
     HUD_COLOR_CHEVRON("hudColorChevron", "HUD: cor da seta de direção (setas perto das curvas)"),
+    HUD_MAP_TILT("hudMapTilt", "HUD: inclinação do mapa 3D (1 = padrão; mais = visto mais de cima)"),
+    HUD_MAP_ZOOM("hudMapZoom", "HUD: zoom do mapa 3D (1 = padrão; menos = mapa mais distante)"),
+    // Navigation on the cluster (owner, 2026-11-30): the theme's turn-by-turn and the map on D3.
+    // Off: the theme gets "no navigation" and no map; the radar and the HUD are unaffected.
+    // New key on purpose: everyone starts ON, whatever the old "clusterShowNavigation" said (that
+    // one only hid the turn-by-turn card). Nothing reads the old key.
+    CLUSTER_SHOW_NAVIGATION(
+            "clusterAutoNavigation",
+            "Iniciar projeção AA ou CarPlay no cluster automaticamente ao iniciar um trajeto"
+    ),
     // Alerta de radar (Recursos). Read through RadarSettings.
-    // The theme's turn-by-turn card (owner, 2026-10-25). Off: the theme gets "no navigation";
-    // the radar and the HUD still read the real directions.
-    CLUSTER_SHOW_NAVIGATION("clusterShowNavigation", "Painel: mostrar a navegação do Android Auto no tema (card de curva a curva)"),
+    // The host's own turn-by-turn card (docs/architecture/tbt-host-card.md), on themes that
+    // declare <TurnByTurn owner="host"/>. Read through TbtHostCardSettings.
+    CLUSTER_TBT_POSITION("clusterTbtPosition", "Card de navegação: posição (theme, top, center, bottom, custom)"),
+    CLUSTER_TBT_X("clusterTbtX", "Card de navegação: centro horizontal na posição personalizada (px, 1920x720)"),
+    CLUSTER_TBT_Y("clusterTbtY", "Card de navegação: topo na posição personalizada (px, 1920x720)"),
+    CLUSTER_TBT_SCALE("clusterTbtScale", "Card de navegação: tamanho (%)"),
+    CLUSTER_TBT_STYLE("clusterTbtStyle", "Card de navegação: estilo (glass, solid, theme, glass_blur)"),
+    CLUSTER_TBT_OPACITY("clusterTbtOpacity", "Card de navegação: opacidade do fundo no vidro (%)"),
     RADAR_ENABLED("radarEnabled", "Alerta de radar: ativo"),
     RADAR_SHOW_HUD("radarShowHud", "Alerta de radar: mostrar no HUD"),
     RADAR_SHOW_THEME("radarShowTheme", "Alerta de radar: mostrar no tema do cluster"),
@@ -508,6 +543,7 @@ enum class SharedPreferencesKeys(val key: String, val description: String) {
     RADAR_LAST_ERROR("radarLastError", "Alerta de radar: último erro de atualização (controle interno)"),
     RADAR_ANTT_RESOURCE("radarAnttResource", "Alerta de radar: recurso ANTT já baixado (controle interno)"),
     RADAR_ROADS_LAST_UPDATE_MS("radarRoadsLastUpdateMs", "Alerta de radar: última atualização das vias sob os radares (controle interno)"),
+    CARPLAY_CLUSTER_MAP("carPlayClusterMap", "Mostrar o mapa do CarPlay no cluster"),
     CARPLAY_PATCH_AUTO_MOUNT("carPlayPatchAutoMount", "Habilitar montagem automática dos patches do CarPlay ao iniciar"),
     AMBIENT_LIGHT_BLE_ENABLED("ambientLightBleEnabled", "Ativar Ambient Light BLE"),
     AMBIENT_LIGHT_BLE_DEVICE_MAC("ambientLightBleDeviceMac", "MAC do dispositivo Ambient Light BLE"),
@@ -573,6 +609,8 @@ enum class SharedPreferencesKeys(val key: String, val description: String) {
     ENABLE_CUSTOM_BACKGROUND_D1("enableCustomBackgroundD1", "Habilitar fundo personalizado no Display 1"),
     CUSTOM_BACKGROUND_TYPE_D1("customBackgroundTypeD1", "Tipo de fundo do Display 1"),
     CUSTOM_BACKGROUND_VALUE_D1("customBackgroundValueD1", "Valor do fundo do Display 1"),
+    // Legado (owner, 2026-11-27): a opcao saiu da tela e o auto-start nunca mais move AA/CarPlay
+    // para o D3 (DisplayAppLauncher.isAutoMoveProjectionToClusterEnabled = false). Nada le a pref.
     AUTO_MOVE_PROJECTION_TO_CLUSTER(
             "autoMoveProjectionToCluster",
             "Mover AA/CarPlay para o cluster (D3) no auto-start — só se AA/CarPlay for o app inicial na tela Telas"

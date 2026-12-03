@@ -21,14 +21,11 @@ object CarPlayCleanMapCoordinator {
     @Volatile var statusMessage: String = "Mapa experimental desligado"
         private set
     @Volatile private var taskObservation = CarPlayCleanMapTaskObservation.unknown()
-    private data class ReadStatus(
-        val startedAtMs: Long = -1,
-        val completedAtMs: Long = -1,
-        val inFlight: Boolean = false,
-        val lastKnown: Boolean = false
-    )
-    private val readStatusLock = Any()
-    private var readStatus = ReadStatus()
+    /** Demand from CarPlayClusterController (AA-style gates), as opposed to the 5-minute test. */
+    @Volatile private var persistentDemand = false
+    /** The CarPlay map is drawing on display 3 (surface ready, not hidden or retired). */
+    @Volatile var mapLive: Boolean = false
+        private set
     private var slot: FrameLayout? = null
     private var snapshots: CarPlaySecondaryClusterHost.SnapshotProvider? = null
     private var offer: Offer? = null
@@ -36,9 +33,11 @@ object CarPlayCleanMapCoordinator {
     private var sampler: CarPlayCleanMapSampler? = null
     private var admission: CarPlayCleanMapAdmission? = null
     private var lastDecision: String? = null
-    private var taskSampleCount = 0L
-    private var lastTaskSampleState: String? = null
-    private val stopAtDeadline = Runnable { disable("deadline") }
+    private val stopAtDeadline = Runnable {
+        disable("deadline")
+        // A persistent demand outlives its span: start a fresh cycle (new request budget).
+        if (persistentDemand) enable(SystemClock.elapsedRealtime() + PERSISTENT_SPAN_MS)
+    }
     private val pendingPoll = object : Runnable {
         override fun run() {
             if (!enabled) return
@@ -50,78 +49,70 @@ object CarPlayCleanMapCoordinator {
     @JvmOverloads
     fun setExperimentEnabled(value: Boolean, deadlineElapsedMs: Long = SystemClock.elapsedRealtime() + 300_000L) {
         main.post {
-            if (!value) { disable("disabled"); return@post }
-            if (enabled) { reevaluate(); return@post } // Never renew the explicit test deadline.
-            if (host != null) {
-                statusMessage = "Aguardando o encerramento confirmado da saída anterior"
+            if (!value) {
+                disable("disabled")
+                // The 5-minute test ending must not drop a map the normal gates still want.
+                if (persistentDemand) enable(SystemClock.elapsedRealtime() + PERSISTENT_SPAN_MS)
                 return@post
             }
+            if (enabled) { reevaluate(); return@post } // Never renew the explicit test deadline.
             val now = SystemClock.elapsedRealtime()
             if (deadlineElapsedMs <= now || deadlineElapsedMs - now > 300_000L) {
                 statusMessage = "O prazo do teste terminou"
                 return@post
             }
-            enabled = true
-            this.deadlineElapsedMs = deadlineElapsedMs
-            leaseEpoch++
-            val epoch = leaseEpoch
-            admission = CarPlayCleanMapAdmission(deadlineElapsedMs)
-            taskObservation = CarPlayCleanMapTaskObservation.unknown()
-            synchronized(readStatusLock) { readStatus = ReadStatus() }
-            lastDecision = null
-            taskSampleCount = 0L
-            lastTaskSampleState = null
-            ClusterPersistentEventLogger.log("carplay_clean_map_gate", mapOf("enabled" to true))
-            CarPlayPipelineTraceCollector.beginSession()
-            sampler = CarPlayCleanMapSampler(
-                deadlineElapsedMs,
-                onReadStarted = { startedAt ->
-                    if (enabled && leaseEpoch == epoch) synchronized(readStatusLock) {
-                        val current = readStatus
-                        if (startedAt > current.startedAtMs) {
-                            readStatus = current.copy(startedAtMs = startedAt, inFlight = true)
-                        }
-                    }
-                },
-                publish = { sample -> main.post {
-                    if (enabled && leaseEpoch == epoch) {
-                        synchronized(readStatusLock) {
-                            val current = readStatus
-                            readStatus = current.copy(
-                                completedAtMs = maxOf(current.completedAtMs, sample.completedAtElapsedMs),
-                                inFlight = current.startedAtMs != sample.startedAtElapsedMs,
-                                lastKnown = sample.observation.known)
-                        }
-                        if (sample.observation.known) taskObservation = sample.observation
-                        taskSampleCount++
-                        val sampleState = "${sample.observation.known}:" +
-                            "${sample.observation.carPlayOnMain}:${sample.observation.carPlayOnSecondary}"
-                        if (taskSampleCount == 1L || taskSampleCount % 20L == 0L ||
-                            sample.durationMs > 300L || sampleState != lastTaskSampleState) {
-                            ClusterPersistentEventLogger.log("carplay_clean_map_task_sample", mapOf(
-                                "sample" to taskSampleCount,
-                                "known" to sample.observation.known,
-                                "duration_ms" to sample.durationMs,
-                                "main" to sample.observation.carPlayOnMain,
-                                "secondary" to sample.observation.carPlayOnSecondary))
-                        }
-                        lastTaskSampleState = sampleState
-                        reevaluate()
-                    }
-                }}
-            )
-            main.postDelayed(stopAtDeadline, deadlineElapsedMs - now)
-            main.postDelayed(pendingPoll, 500)
-            reevaluate()
+            enable(deadlineElapsedMs)
         }
+    }
+
+    /**
+     * The map wanted by the normal, Android Auto-style gates (setting, theme request, CarPlay
+     * session and navigation, navigation owner); see CarPlayClusterController. Unlike the test,
+     * it has no fixed end: each demand cycle runs on a long, re-armed span.
+     */
+    fun setPersistentDemand(value: Boolean, reason: String) {
+        main.post {
+            if (persistentDemand == value) { if (value) reevaluate(); return@post }
+            persistentDemand = value
+            ClusterPersistentEventLogger.log("carplay_clean_map_demand", mapOf("wanted" to value, "reason" to reason))
+            if (value) {
+                if (!enabled) enable(SystemClock.elapsedRealtime() + PERSISTENT_SPAN_MS) else reevaluate()
+            } else if (enabled) {
+                disable("demand_$reason")
+            }
+        }
+    }
+
+    /** Main thread. A host still closing defers this; onRetired re-enables a persistent demand. */
+    private fun enable(deadlineElapsedMs: Long) {
+        if (host != null) {
+            statusMessage = "Aguardando o encerramento confirmado da saída anterior"
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        enabled = true
+        this.deadlineElapsedMs = deadlineElapsedMs
+        leaseEpoch++
+        val epoch = leaseEpoch
+        admission = CarPlayCleanMapAdmission(deadlineElapsedMs)
+        taskObservation = CarPlayCleanMapTaskObservation.unknown()
+        lastDecision = null
+        ClusterPersistentEventLogger.log("carplay_clean_map_gate", mapOf("enabled" to true))
+        sampler = CarPlayCleanMapSampler(deadlineElapsedMs) { sample ->
+            main.post {
+                if (enabled && leaseEpoch == epoch) {
+                    taskObservation = sample
+                    reevaluate()
+                }
+            }
+        }
+        main.postDelayed(stopAtDeadline, deadlineElapsedMs - now)
+        main.postDelayed(pendingPoll, 500)
+        reevaluate()
     }
 
     fun isExperimentEnabled(): Boolean = enabled && SystemClock.elapsedRealtime() < deadlineElapsedMs
     fun currentTaskObservation(): CarPlayCleanMapTaskObservation = taskObservation
-    fun currentReadStatus(): LongArray = synchronized(readStatusLock) {
-        longArrayOf(readStatus.startedAtMs, readStatus.completedAtMs,
-            if (readStatus.inFlight) 1 else 0, if (readStatus.lastKnown) 1 else 0)
-    }
 
     fun attachSlot(target: FrameLayout, provider: CarPlaySecondaryClusterHost.SnapshotProvider): AutoCloseable {
         check(Looper.myLooper() == Looper.getMainLooper())
@@ -209,14 +200,9 @@ object CarPlayCleanMapCoordinator {
         next = CarPlaySecondaryClusterHost(target, provider, object : CarPlaySecondaryClusterHost.Listener {
             override fun onReady(generation: Long, width: Int, height: Int) {
                 statusMessage = "Saída experimental criada; confira a imagem no cluster"
+                setMapLive(true)
                 ClusterPersistentEventLogger.log("carplay_clean_map_surface_ready",
                     mapOf("generation" to generation, "width" to width, "height" to height))
-                CarPlayPipelineTraceCollector.collect("surface_ready")
-            }
-            override fun onFramePresented(generation: Long, frameCount: Long) {
-                ClusterPersistentEventLogger.log("carplay_clean_map_texture_updated",
-                    mapOf("generation" to generation, "frames" to frameCount))
-                if (frameCount == 1L) CarPlayPipelineTraceCollector.collect("first_texture_update")
             }
             override fun onFailure(failure: CarPlaySecondaryClusterHost.Failure,
                 consumerFailure: CarPlaySecondarySurfaceConsumer.Failure?) {
@@ -226,20 +212,24 @@ object CarPlayCleanMapCoordinator {
                     statusMessage = "A saída experimental foi interrompida; sessão principal preservada"
                 }
                 ClusterPersistentEventLogger.log("carplay_clean_map_failure",
-                    mapOf("failure" to failure.name, "consumer" to (consumerFailure?.name ?: "none"),
-                        // diag4: bounded grant cause, attached ONLY to GRANT_FAILED (never a stale revoke cause)
-                        "cause" to CarPlayGrantFailureCause.reportedGrantCause(consumerFailure?.name, next.consumerGrantCause())))
-                CarPlayPipelineTraceCollector.collect("failure")
+                    mapOf("failure" to failure.name, "consumer" to (consumerFailure?.name ?: "none")))
             }
-            override fun onHidden() { ClusterPersistentEventLogger.log("carplay_clean_map_hidden") }
+            override fun onHidden() {
+                setMapLive(false)
+                ClusterPersistentEventLogger.log("carplay_clean_map_hidden")
+            }
             override fun onRetired() {
+                setMapLive(false)
                 if (host === next) host = null
+                // A demand that arrived while this host was closing could not enable; do it now.
+                if (host == null && persistentDemand && !enabled) {
+                    main.post { if (host == null && persistentDemand && !enabled) enable(SystemClock.elapsedRealtime() + PERSISTENT_SPAN_MS) }
+                }
                 if (next.hasStartedConsumer()) {
                     ledger.consumerStarted()
                     if (offer === pending) clearOffer()
                 }
                 ClusterPersistentEventLogger.log("carplay_clean_map_retired")
-                CarPlayPipelineTraceCollector.collect("retired", force = true)
             }
         })
         host = next
@@ -253,13 +243,11 @@ object CarPlayCleanMapCoordinator {
 
     private fun recordDecision(reason: CarPlayClusterHostPolicy.Reason) {
         val requested = AndroidAutoClusterController.isClusterRequested()
-        val grace = host?.isUsingFreshnessGrace() == true
-        val signature = "${reason.name}:$requested:$grace"
+        val signature = "${reason.name}:$requested"
         if (signature == lastDecision) return
         lastDecision = signature
         ClusterPersistentEventLogger.log("carplay_clean_map_eligibility", mapOf(
             "reason" to reason.name, "aa_requested" to requested,
-            "freshness_grace" to grace,
             "task_known" to taskObservation.known, "carplay_main" to taskObservation.carPlayOnMain,
             "carplay_secondary" to taskObservation.carPlayOnSecondary,
             "aa_session_active" to AndroidAutoClusterController.isSessionActive(),
@@ -290,13 +278,11 @@ object CarPlayCleanMapCoordinator {
         sampler?.close()
         sampler = null
         taskObservation = CarPlayCleanMapTaskObservation.unknown()
-        synchronized(readStatusLock) { readStatus = ReadStatus() }
         if (wasEnabled) {
             broadcast(ACTION_REVOKE)
             ClusterPersistentEventLogger.log("carplay_clean_map_gate", mapOf("enabled" to false))
         }
         retire(reason)
-        CarPlayPipelineTraceCollector.collect("test_end_$reason", force = true)
         statusMessage = if (reason == "deadline") "Teste encerrado após cinco minutos" else "Mapa experimental desligado"
     }
 
@@ -314,10 +300,21 @@ object CarPlayCleanMapCoordinator {
         }
     }
     private fun clearOffer() { offer?.let { Arrays.fill(it.token, 0) }; offer = null }
+    private fun setMapLive(live: Boolean) {
+        if (mapLive == live) return
+        mapLive = live
+        // Same path as Android Auto's map: the D3 projector re-lays out and tells the theme.
+        runCatching {
+            br.com.redesurftank.havalshisuku.managers.ServiceManager.getInstance().dispatchServiceManagerEvent(
+                br.com.redesurftank.havalshisuku.models.ServiceManagerEventType.CARPLAY_CLUSTER_SURFACE, live)
+        }
+    }
     private fun broadcast(action: String) {
         runCatching { App.getDeviceProtectedContext().sendBroadcast(Intent(action).setPackage(OEM_PACKAGE)) }
     }
     private const val OEM_PACKAGE = "com.ts.carplay"
+    /** One persistent demand cycle; re-armed while the map is still wanted. */
+    private const val PERSISTENT_SPAN_MS = 6 * 60 * 60 * 1000L
     private const val ACTION_REQUEST = "br.com.redesurftank.havalshisuku.CARPLAY_CLEAN_MAP_REQUEST"
     private const val ACTION_REVOKE = "br.com.redesurftank.havalshisuku.CARPLAY_CLEAN_MAP_REVOKE"
 }

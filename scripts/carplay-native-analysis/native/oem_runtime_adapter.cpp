@@ -1,5 +1,4 @@
 #include "oem_runtime_adapter.h"
-#include "pipeline_trace.h"
 
 #include <stdexcept>
 #include <utility>
@@ -41,14 +40,9 @@ DisplayArray OemRuntimeAdapter::getDisplays(observed_abi::Status* error) noexcep
     try {
         primary = original_(error);
         returned = true;
-        if (!runtime_->enabled() || !primary || *error != 0) {
-            PipelineTrace::getterRuntime(error ? *error : VideoBridge::notReady, false);
-            return primary;
-        }
+        if (!runtime_->enabled() || !primary || *error != 0) { return primary; }
         StagedArray staged{nullptr, release_};
-        const auto status = runtime_->advertiseForGetter(primary, StagedArray::publish, &staged);
-        advertisementStatus_.store(status);
-        PipelineTrace::getterRuntime(status, staged.value != nullptr);
+        advertisementStatus_.store(runtime_->advertiseForGetter(primary, StagedArray::publish, &staged));
         if (!staged.value) { return primary; }
         release_(primary);
         return std::exchange(staged.value, nullptr);

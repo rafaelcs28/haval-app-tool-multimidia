@@ -224,7 +224,26 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     private val lastAppliedConfigs =
             mutableMapOf<String, br.com.redesurftank.havalshisuku.models.DisplayAppConfig>()
 
+    // Volatile: the bridge's getTurnByTurnHost reads it from the JavaScript thread.
+    @Volatile
     private var activeThemeMetadata: br.com.redesurftank.havalshisuku.models.ThemeMetadata? = null
+    // The host's own turn-by-turn card (docs/architecture/tbt-host-card.md).
+    private val tbtHostCard by lazy {
+        TbtHostCard(outerContext, preferences) { event, details -> logClusterPerfEvent(event, details) }
+    }
+    private val tbtSampleHandler: () -> Boolean = { tbtHostCard.showSample(webView) }
+    // Frosted glass of the card over a projection map (it cannot come from CSS there).
+    private var cardFrost: ClusterCardFrost? = null
+    // A debug build's external HTML has no manifest, so it keeps its own turn-by-turn card.
+    @Volatile
+    private var loadedExternalDebugHtml = false
+    private val embeddedDefaultTurnByTurn by lazy {
+        runCatching {
+            br.com.redesurftank.havalshisuku.managers.ThemeManager.getInstance(outerContext)
+                    .getEmbeddedDefaultTheme()
+                    .turnByTurn
+        }.getOrNull()
+    }
     private var nativeMaskContainer: FrameLayout? = null
     private var fuelMaskView: android.widget.ImageView? = null
     private var batteryMaskView: android.widget.ImageView? = null
@@ -298,6 +317,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     private var lastAppInDashJsKey: String? = null
     private var lastProjectionPreparingD3: Boolean? = null
     private var lastAaClusterInDash: Boolean? = null
+    private var lastCarPlayClusterInDash: Boolean? = null
     private var lastProjectionCardOverlayAllowed: Boolean? = null
     private val projectionCardOverlaySession = ProjectionCardOverlayPolicy.Session()
     private val projectionCardOverlayAllowed: Boolean
@@ -385,6 +405,11 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
 
     private val prefsListener =
             SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                if (key == SharedPreferencesKeys.CLUSTER_SHOW_NAVIGATION.key ||
+                                key in TbtHostCardSettings.LAYOUT_KEYS
+                ) {
+                    ensureUi { tbtHostCard.onPreferenceChanged(webView, key) }
+                }
                 if (key in
                                 listOf(
                                         SharedPreferencesKeys
@@ -798,17 +823,35 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                 isAnyAppOnDisplay1 || isAnyAppOnDisplay3,
                 source
         )
+        syncCarPlayMapForSecondaryApps(source)
+    }
+
+    /** Same rule for the CarPlay map, plus CarPlay's own screen when it is sent to the cluster. */
+    private fun syncCarPlayMapForSecondaryApps(source: String) {
+        br.com.redesurftank.havalshisuku.navigation.CarPlayClusterController.setSecondaryAppActive(
+                isAnyAppOnDisplay1 || isAnyAppOnDisplay3 || lastCarPlayInDash == true ||
+                        lastProjectionMirrorInDash == true,
+                source
+        )
     }
 
     private fun isAaClusterInDash(): Boolean {
         return AndroidAutoClusterController.isSurfaceAttached()
     }
 
+    /** The CarPlay map is drawing on D3 (CarPlayClusterController / CarPlayCleanMapCoordinator). */
+    private fun isCarPlayClusterInDash(): Boolean =
+            CarPlayClusterVideoHost.live || CarPlayCleanMapCoordinator.mapLive
+
+    /** A projection map (Android Auto or CarPlay) covers D3: same layout rules for both. */
+    private fun isClusterMapInDash(): Boolean = isAaClusterInDash() || isCarPlayClusterInDash()
+
     private fun isCachedProjectionActive(): Boolean {
         return lastCarPlayInDash == true ||
                 lastProjectionMirrorInDash == true ||
                 lastProjectionPreparingD3 == true ||
                 lastAaClusterInDash == true ||
+                lastCarPlayClusterInDash == true ||
                 isProjectionPreparingD3()
     }
 
@@ -818,6 +861,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         lastProjectionMirrorInDash = null
         lastProjectionPreparingD3 = null
         lastAaClusterInDash = null
+        lastCarPlayClusterInDash = null
         lastProjectionCardOverlayAllowed = null
     }
 
@@ -825,7 +869,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
             carPlayInDash: Boolean = isCarPlayInDash(),
             projectionMirrorInDash: Boolean = isProjectionMirrorInDash(),
             projectionPreparingD3: Boolean = isProjectionPreparingD3(),
-            aaClusterInDash: Boolean = isAaClusterInDash()
+            aaClusterInDash: Boolean = isClusterMapInDash()
     ): Boolean {
         return carPlayInDash || projectionMirrorInDash || projectionPreparingD3 || aaClusterInDash
     }
@@ -918,7 +962,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                     projectionMirrorInDash = false,
                     projectionPreparingD3 = false,
                     usedFastPath = true,
-                    aaClusterInDash = isAaClusterInDash()
+                    aaClusterInDash = isClusterMapInDash()
             )
         }
 
@@ -929,7 +973,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                 projectionMirrorInDash = projectionMirrorInDash,
                 projectionPreparingD3 = projectionPreparingD3,
                 usedFastPath = false,
-                aaClusterInDash = isAaClusterInDash()
+                aaClusterInDash = isClusterMapInDash()
         )
     }
 
@@ -1107,9 +1151,11 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                         carPlayInDash,
                         projectionMirrorInDash,
                         projectionPreparingD3,
-                        aaClusterInDash
+                        aaClusterInDash || isCarPlayClusterInDash()
                 )
         )
+        val carPlayClusterInDash = isCarPlayClusterInDash()
+        val sendCarPlayCluster = force || lastCarPlayClusterInDash != carPlayClusterInDash
         val sendCarPlay = force || lastCarPlayInDash != carPlayInDash
         val sendProjectionMirror = force || lastProjectionMirrorInDash != projectionMirrorInDash
         val sendProjectionPreparing = force || lastProjectionPreparingD3 != projectionPreparingD3
@@ -1157,6 +1203,11 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
             evaluateJsIfReady(webView, "control('aaClusterInDash', $aaClusterInDash)")
             lastAaClusterInDash = aaClusterInDash
         }
+        if (sendCarPlayCluster) {
+            evaluateJsIfReady(webView, "control('carPlayClusterInDash', $carPlayClusterInDash)")
+            lastCarPlayClusterInDash = carPlayClusterInDash
+        }
+        syncCarPlayMapForSecondaryApps("projection_state")
 
         // Physical input authorizes the session. A bootstrap card, or a later neutral card,
         // does not create or revoke that authorization. The theme chooses what to draw.
@@ -1516,12 +1567,12 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                                 prepareDisplay3AppHole(bounds, reason = "PREPARE_DISPLAY3_APP_HOLE")
                             }
                         }
-                        ServiceManagerEventType.AA_CLUSTER_SURFACE -> {
-                            val enabled = args.getOrNull(0) as? Boolean ?: false
-                            // The map draws above the native masks, so it needs no mask hole;
+                        ServiceManagerEventType.AA_CLUSTER_SURFACE,
+                        ServiceManagerEventType.CARPLAY_CLUSTER_SURFACE -> {
+                            // Either map draws above the native masks, so it needs no mask hole;
                             // this only tells the theme the map covers both sides.
                             updateVirtualClusterVisibility(
-                                    reason = "AA_CLUSTER_SURFACE",
+                                    reason = event.name,
                                     forceNativeMaskRefresh = true
                             )
                         }
@@ -1546,6 +1597,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         handler.post(clockRunnable)
         handler.post(watchdogRunnable)
         preferences.registerOnSharedPreferenceChangeListener(prefsListener)
+        TbtHostCard.sampleHandler = tbtSampleHandler
         bridgePrefsListener = br.com.redesurftank.havalshisuku.bridge.PreferencePushListener(this@InstrumentProjector2) { virtualKey, value ->
             themeBridge?.pushOnDataChanged(virtualKey, value)
         }
@@ -1573,6 +1625,11 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         // Directly above the native masks, below the theme WebView: the masks can never
         // cover the map, so the map needs no mask hole.
         AaClusterVideoHost.attachParent(root, above = nativeMaskContainer)
+        CarPlayClusterVideoHost.attachParent(root, above = nativeMaskContainer)
+        cardFrost = ClusterCardFrost(root, { webView }) {
+            CarPlayClusterVideoHost.frostSource()
+                ?: AaClusterVideoHost.frostSource()?.let { ClusterCardFrost.TextureSource(it) }
+        }.also { it.start() }
         syncAaClusterMapWindow()
         if (AndroidAutoClusterController.isClusterRequested()) {
             AndroidAutoClusterController.setClusterMapEnabled(true, "projector_attach")
@@ -1618,7 +1675,12 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         dataChangedListener?.let { ServiceManager.getInstance().removeDataChangedListener(it) }
         dataChangedListener = null
         vehiclePropertyReader.close()
+        cardFrost?.stop()
+        cardFrost = null
         AaClusterVideoHost.detachParent()
+        CarPlayClusterVideoHost.detachParent()
+        if (TbtHostCard.sampleHandler === tbtSampleHandler) TbtHostCard.sampleHandler = null
+        tbtHostCard.clear()
 
         // Hardening: Explicitly destroy WebView to prevent leaks and broken channels
         webView?.let { wv: WebView ->
@@ -1662,27 +1724,26 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         carPlayCleanMapSlotLease = CarPlayCleanMapCoordinator.attachSlot(
             slot,
             CarPlaySecondaryClusterHost.SnapshotProvider {
-                val now = SystemClock.elapsedRealtime()
                 val tasks = CarPlayCleanMapCoordinator.currentTaskObservation()
-                val read = CarPlayCleanMapCoordinator.currentReadStatus()
                 CarPlayClusterHostPolicy.Snapshot(
                     tasks.observedAtElapsedMs,
                     slot.display?.displayId ?: -1,
                     CarPlayCleanMapCoordinator.isExperimentEnabled(),
                     carPlayCleanMapSlot === slot && slot.parent === root,
-                    br.com.redesurftank.havalshisuku.navigation.CarPlayExperimentalHud.isAndroidAutoKnownInactive(now) &&
-                        !AndroidAutoClusterController.isSessionActive() &&
+                    // First source to share navigation wins (NavigationOwnership); wait for
+                    // Android Auto's map to leave D3 before drawing over it.
+                    br.com.redesurftank.havalshisuku.managers.NavigationOwnership.mayShowMap(
+                        br.com.redesurftank.havalshisuku.managers.NavigationSource.CARPLAY) &&
                         !AndroidAutoClusterController.isSurfaceAttached(),
                     tasks.carPlayOnMain,
-                    !isWarningActive && !hvacNativePanelActive && !avmNativePreviewActive,
+                    // A warning blocks only while it is shown (active and not dismissed), the
+                    // same condition the AA map yields to (syncAaClusterMapWindow). A persistent
+                    // TPMS/belt warning blocked the CarPlay map for good (car 11-27 20:46).
+                    !(isWarningActive && !isWarningDismissed) && !hvacNativePanelActive && !avmNativePreviewActive,
                     !isAnyAppOnDisplay3,
                     tasks.known,
                     tasks.carPlayOnSecondary,
-                    AndroidAutoClusterController.isClusterRequested(),
-                    read[0],
-                    read[1],
-                    read[2] == 1L,
-                    read[3] == 1L
+                    AndroidAutoClusterController.isClusterRequested()
                 )
             }
         )
@@ -1798,6 +1859,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                         themeBridge.pushOnDataChanged(key, value)
                     }
                 }
+                // Directions and radar for the host turn-by-turn card, whatever the theme subscribed.
+                tbtHostCard.onData(webView, key, value)
                 when (key) {
                     CarConstants.CAR_BASIC_VEHICLE_SPEED.value -> {
                         val speedStr = getAdjustedSpeed(value)
@@ -2131,6 +2194,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                                     ) {
                                         super.onPageStarted(view, url, favicon)
                                         view?.let { markWebViewLoading(it, "PAGE_STARTED", url) }
+                                        tbtHostCard.onPageStarted()
                                     }
 
                                     override fun onReceivedError(
@@ -2214,6 +2278,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                                             )
                                             // Inject polyfills if necessary
                                             br.com.redesurftank.havalshisuku.bridge.CompatTranslationLayer.injectPolyfillsIfNecessary(wv, activeThemeMetadata)
+                                            // Impulse's own turn-by-turn card, on themes that hand it over.
+                                            tbtHostCard.onPageFinished(wv, url, loadedThemeTurnByTurn(), isSportThemeActive())
                                         }
                                     }
                                 }
@@ -2292,10 +2358,11 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                         carPlayInDash,
                         projectionMirrorInDash,
                         projectionPreparingD3,
-                        isAaClusterInDash()
+                        isClusterMapInDash()
                 )
         )
         updates["projectionCardOverlayAllowed"] = projectionCardOverlayAllowed.toString()
+        updates["carPlayClusterInDash"] = isCarPlayClusterInDash().toString()
         updates["warningActive"] = isWarningActive.toString()
         updates["warningDismissed"] = isWarningDismissed.toString()
         // cardId is deliberately NOT in this map: batchEvaluateJs would emit it as
@@ -2618,6 +2685,12 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         AaClusterVideoHost.setNativeCardShown(
                 currentCard == ClusterCardIds.NATIVE_CARD || (isWarningActive && !isWarningDismissed)
         )
+        CarPlayClusterVideoHost.setNativeCardShown(
+                currentCard == ClusterCardIds.NATIVE_CARD || (isWarningActive && !isWarningDismissed)
+        )
+        // The CarPlay map's eligibility reads the same warning/card state; nothing re-checked it
+        // when that state changed, so a dismissed warning never let the map in.
+        CarPlayCleanMapCoordinator.inputsChanged()
     }
 
     private fun applyWarningState(active: Boolean, reason: String) {
@@ -3316,7 +3389,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         // WebView, so doing the expensive probe first made the theme wait seconds
         // to learn that an app had left the cluster. Compute coverage and tell the
         // theme first; do the projection/overlay bookkeeping afterwards.
-        if (projectionMirrorInDash || projectionPreparingD3 || isAaClusterInDash()) {
+        if (projectionMirrorInDash || projectionPreparingD3 || isClusterMapInDash()) {
             isLeftCovered = true
             isRightCovered = true
         }
@@ -3477,7 +3550,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         applyProjectorViewVisibility(
                 projectorVisible,
                 overlayBypassActive,
-                carPlayInDash || projectionMirrorInDash || projectionPreparingD3 || isAaClusterInDash()
+                carPlayInDash || projectionMirrorInDash || projectionPreparingD3 || isClusterMapInDash()
         )
 
         pushProjectionStateToWebView(carPlayInDash, projectionMirrorInDash, projectionPreparingD3)
@@ -3741,8 +3814,10 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     }
 
     private fun readAppContent(context: Context): String {
+        loadedExternalDebugHtml = false
         if (isDebuggableApp()) {
             tryLoadExternalDebugHtml()?.let { externalHtml ->
+                loadedExternalDebugHtml = true
                 return externalHtml
             }
         }
@@ -4161,6 +4236,23 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     override fun runOnUiThread(action: Runnable) {
         ensureUi { action.run() }
     }
+
+    /**
+     * The loaded theme's `<TurnByTurn>`. The bundled Default is loaded with no custom metadata
+     * (also as the fallback for a missing theme), so it reads the embedded manifest.
+     */
+    private fun loadedThemeTurnByTurn(): br.com.redesurftank.havalshisuku.models.ThemeTurnByTurn? =
+            TbtHostCardPolicy.loadedThemeSpec(
+                    customTheme = activeThemeMetadata,
+                    embeddedDefault = embeddedDefaultTurnByTurn,
+                    externalDebugPage = loadedExternalDebugHtml
+            )
+
+    override fun turnByTurnHostJson(): String =
+            TbtHostCardPolicy.hostStateJson(
+                    TbtHostCardPolicy.resolveOwner(loadedThemeTurnByTurn(), isSportThemeActive()),
+                    tbtHostCard.isEnabled()
+            )
 
     override fun getExtendedTelemetryValue(key: String): String? {
         return ThemeTelemetryKeys.tirePressureValue(lastTpmsPressures, key)

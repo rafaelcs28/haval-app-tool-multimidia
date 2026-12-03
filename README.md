@@ -29,7 +29,10 @@ Builds Android, Gradle e Kotlin são executados exclusivamente na fila autorizad
 - [Design e temas](docs/design.md)
 - [Qualidade e evidências](docs/quality.md)
 - [Ferramentas e configuração](docs/setup.md)
+- [Documentação legada do projeto](DOCS/README.md): arquitetura, como adicionar funcionalidades e funcionamento interno.
 
 ## Licença
 
-Consulte [LICENSE](LICENSE). O uso de componentes e marcas de terceiros continua sujeito aos respectivos termos.
+HavalShisuku é licenciado sob a **GNU Affero General Public License v3.0 ou posterior (AGPL-3.0-or-later)** — veja [LICENSE](LICENSE). Até 18/08/2026 o projeto era licenciado sob MIT; veja [LICENSE_CHANGE.md](LICENSE_CHANGE.md) para o motivo da troca, o que isso significa para código/forks obtidos antes dessa data e o registro de consentimento dos contribuidores. O uso de componentes e marcas de terceiros continua sujeito aos respectivos termos.
+
+*(EN) HavalShisuku is licensed under the **GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)** — see [LICENSE](LICENSE) and [LICENSE_CHANGE.md](LICENSE_CHANGE.md).*

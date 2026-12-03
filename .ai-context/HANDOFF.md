@@ -1,3 +1,25 @@
+## CURRENT — merge of netseek v10 into the dashcam branch (2026-12-03, not built)
+
+Branch `merge/v10-into-dashcam`: `netseek/feature/new-screen-enhancements-v10` (155 commits since
+bad577ea) merged into the dashcam branch (271 commits). Not built or installed yet: the Android build
+runs on the Mac Mini queue.
+
+- Navigation: upstream's NavigationOwnership/AaClusterDemandPolicy/ImpulseStreams model is kept in
+  `AndroidAutoClusterController`; our recovery and watchdog logic (decoder failure before LIVE, budget
+  re-arm, new-trip fresh demand, not-live watchdog, failed-recovery retry, `holdForSelfUpdate`, route
+  watchdog, `StartupAppManager.onNavigationStarted()`) sits on top. The route watchdog now also needs
+  upstream's single switch `CLUSTER_SHOW_NAVIGATION` (`navigationShownOnTheme()`), besides the mounted
+  AA cluster Service (`isClusterServiceEnabled()`). Upstream's stall watchdog (AaClusterStallPolicy)
+  stays removed, replaced by our `checkClusterStreamHealth`.
+- CarPlay: upstream's versions of the CarPlay subsystem; our bridge revision pruning re-applied in
+  `CarPlayBridgeBootstrapManager`. Our Oct/Nov clean-map diagnostics that were wired only into our old
+  versions (cold-attach trace, preflight field diagnostic, grant failure cause, pipeline trace, task
+  read, active freshness grace) were removed with their tests.
+- Themes: upstream's generated packages; the Default theme's projection menu rule from c591cb53
+  (`isRightMenuVisible`) was patched into the minified `app.html`/`index.html` by hand.
+- Unchanged by upstream: AA Service APK (ours, md5 7f1aabdf), `scripts/aa-patches/integration/src`,
+  `aa-cluster-mount-early.sh`.
+
 ## CURRENT — 74162 pausa opcional da dashcam durante recarga
 
 Branch `feature/dashcam-pause-while-charging`, fonte `64dd015d`, publicada e instalada
@@ -3643,3 +3665,781 @@ back to DRAFT. app-latest remains147 and stable is untouched. Do NOT install/pro
 148 yet. On next online session, collect current identity/mapping/attempt+circuit
 prefs and CarPlayBridgeBoot log before any retry/restart. A guarded orphan-process
 restart requires evidence and must not be added speculatively.
+
+---
+
+# Upstream netseek v10 handoff (merged into the dashcam branch on 2026-12-03)
+
+The sections below come from `netseek/feature/new-screen-enhancements-v10` (oldest first, newest at the end). The sections above are this branch's own record (newest first).
+
+# Theme study handoff — 2026-10-12
+
+## Scope
+
+Draft PR to `preview`, based on `681bf61f052f746ccd792d5186d88a9e20a28cfc`. Add Starlight revision 10 as a development-only study and explicit contract-fixture laboratory. Obsidian is being handled in a separate PR by the owner's existing workflow and is excluded from this Starlight change.
+
+## Files and boundaries
+
+- `cluster-widgets/dev/studies/Starlight/`: frozen visual modules/fonts/licenses, synthetic preview, read-only fixture adapter/renderer, tests and source provenance
+- `cluster-widgets/index.html`: development-study links, outside the theme picker
+- `.github/workflows/starlight-study.yml`: PR-only tests, read-only repository permission
+- No `theme.xml`, OTA package, APK, host bridge, certificate, permission, projection policy or warning-policy changes
+- PR152 and the AA integration remain independent
+
+## Validation and remaining work
+
+Local Node/Canvas suite and exact-preview Theme Lab checks are run against the combined tree; PR CI is the final browser/Android verification source. The local sandbox cannot launch Chromium or share its loopback server with the managed browser. A repeatable Playwright suite is included for CI. Do not describe browser checks as passed until the exact PR head's job succeeds.
+
+The opaque ADAS overlap is an accepted visual choice. Native warning visibility remains unresolved: the exact-preview host does not enable native-card pass-through on `warningActive`, its managed-app width reduction does not clear opaque WebView pixels, and Default contains warning-aware right-side handling absent from this study. BSD and other assistance notifications do not all map to `warningActive`. READY/TSR/ESP foreground priority is documented but the physical diagnostic matrix remains unfilled. See the study README and composition report; do not infer vehicle safety from synthetic tests.
+
+Next steps: establish native-alert composition; decide the bounded real-host port, including lifecycle/calibration/projection and explicit controls, before creating any installable artifact.
+
+## Native steering preservation — 2026-10-25
+
+Isolated change against preview `2d4e32e6`: preserve each live OEM selection when
+short tap is native DEFAULT, including custom double/long combinations. Persist the
+live choice before capture, guard observed races, and confirm system writes. Both
+button settings show nonexclusive-action warnings. Stealth and tap dispatch/timing
+remain unchanged; no bootstrap, UID, firewall, theme or migration changes.
+
+Focused production-policy/source-contract JUnit suite: 33 tests passed with Java 11.
+Resource XML and whitespace checks passed. On the isolated preview-based tree,
+`:app:testDebugUnitTest :app:assembleDebug` passed with 596 tests (73 suites), no
+failures/errors/skips; debug assembly used an external unsigned init script, with no
+key generation. No isolated-commit hardware or visual UI validation claimed.
+Settings has no atomic compare-and-set; double/long OEM overlap remains documented.
+
+## PR #165 — revisão de durabilidade do backup
+
+ServiceManager não considera mais getString igual como confirmação de disco.
+Todo saveBackup precisa de commit() true antes de a política gravar 99.
+Alterados somente o adaptador, dois testes existentes e documentação da correção.
+Os testes mantêm cache e disco distintos, falham após atualizar cache e exercitam
+segunda reconciliação, retry bem-sucedido e reinício com backups antigos/ausentes.
+
+Validação atual: javac via módulo jdk.compiler (Java 21, source/target 11) e JUnit
+4.13.2 executaram 37 testes das três classes SteeringWheelNativeConfig: cinco
+falhas antes da correção, zero depois. git diff --check passou. A execução de
+./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon parou no download
+da distribuição Gradle 9.3.1 (Network is unreachable), antes dos testes/build.
+Os 596 testes históricos acima não foram reexecutados para esta revisão.
+Não houve teste na central nem instalação; CI Android do novo head continua necessário.
+# Global AC focus handoff — 2026-10-25
+
+## Local review scope
+
+Based on preview `2d4e32e6be039d6e741c5f764bf72ab34b92ede4`, branch `review/ac-focus`.
+Bridge1.0.2 adds only global UI-focus read/save over the existing preference; v1.0
+contract, generic scoped preferences and HVAC handlers stay compatible. Default1.4.44,
+Minimalist1.0.4 and ApexGT1.0.16 use the API; older theme requirements remain supported.
+Do not add a compatibility polyfill that falsely promises global persistence.
+
+Changed groups: bridge/helper/tests; shared helper/browser mock; three-theme source,
+versions and generated assets; Theme Lab checks; API/system docs. No bootstrap/Telnet,
+firewall, steering integration, UID, signing or migration files belong to this change.
+
+## Validation
+
+Executed on this worktree using existing approved pinned dependencies:
+- `npm run build --prefix cluster-widgets/source/v1.0/default`: PASS.
+- `npm run build --prefix cluster-widgets/source/v1.0/minimalist`: PASS.
+- `npm run build --prefix cluster-widgets/source/v1.0/ApexGT`: PASS.
+- `npm run check --prefix cluster-widgets`: PASS (includes six helper/Default tests
+  and ten global-focus scenarios, including actual arrow-before-late-mock interaction).
+- `npm run check --prefix cluster-widgets/source/v1.0/ApexGT`: PASS (actual-menu AC
+  focus, runtime, display/motion/speed/projection and package checks).
+- Generated package byte-parity and `git diff --check`: PASS.
+
+On this isolated preview-based tree, `:app:testDebugUnitTest :app:assembleDebug`
+passed with 570 tests (71 suites), no failures/errors/skips, including the added
+native Sport compatibility contract. Debug assembly used an external unsigned init
+script; no key generation. No visual browser or isolated-commit hardware result is claimed.
+
+## Distribution and next review
+
+Default is embedded via APK raw HTML + manifest; Minimalist and ApexGT remain separate
+OTA theme files and are NOT installed by an APK-only update. No ThemeManager or install
+mechanism changed. Source plus generated artifacts must be reviewed together.
+
+No push, PR, issue or release-branch mutation performed. Open PR162 overlaps shared
+runtime/Default/Minimalist files; check merge interactions before any later publication,
+without importing its unrelated changes. Parked head-unit checks still need both focus
+values across updated themes/restart, first-arrow targets and unchanged long-key behavior.
+
+### Native Sport compatibility evidence
+
+SportRed/SportRedLite packages and native AcControlScreen are unchanged. The new
+bridge persists the same LAST_CLUSTER_AC_CONFIG enum names already read/written by
+the native screen; a focused source-contract/enum test checks this compatibility.
+`sh cluster-widgets/Themes/validate_sport_themes.sh` passes for both immutable
+0.16.44 packages. Starlight remains a development-only study, not an OTA consumer.
+
+## PR166 follow-up — 2026-10-25
+
+The telemetry handler still contained a legacy reset after the initial focus
+restoration. This follow-up removes that reset and covers the actual seed and
+subscription callback paths before the first arrow, not only the visual component.
+Minimalist source/OTA version is now 1.0.5; contract v1.0 and bridge 1.0.2 are unchanged.
+
+Changed: Minimalist main.js, source/OTA theme.xml, generated OTA app.html,
+check-ac-focus-themes.mjs and these handoff/changelog notes. Default/ApexGT packages,
+Android source and CI workflows are unchanged.
+
+Validation: new regression demonstrably failed before fix, then all 46 focus
+scenarios passed; aggregate npm check and normal Minimalist npm build passed;
+source/dist/OTA parity verified. Host Python suite passed 6 tests including 15
+inner Java lifecycle cases. Android test/build was attempted but Gradle download
+failed with Network is unreachable, so those tasks did not execute. No physical
+vehicle or rendered-browser test was performed for this follow-up.
+
+Next: publish this scoped update to the existing PR166 after parent QA, then
+verify the exact remote SHA and upstream CI. CI execution may require maintainer
+approval. No standalone installer/APK or change to the installed vehicle is part
+of this follow-up.
+
+## Navigation chevron distance - 2026-11-10 (draft PR)
+
+Base: public preview 16a5bef612171ed144f73e0dba7bf786e91c32ce. Narrow model fix:
+keep AA guideMeters for non-AR styles without an override; reject stale distance;
+preserve AR distance interpolation, explicit overrides and roundabout handling.
+The reported symptom is an upright still arrow near turns in Navigation / large
+arrow mode; this source-level defect has not been confirmed on physical hardware.
+
+Changed: HudOverlayModel.kt, HudArArrowTest.kt and these handoff/changelog notes.
+Three new tests cover the real no-override Navigation path; existing AR/roundabout
+tests are retained. No renderer, geometry, thresholds, bridge, theme or CI changes.
+
+Validation performed: historical Git source comparison, manual call-path and diff
+review, git diff --check. Tests and compilation were deliberately NOT run; the head
+commit contains [skip ci] to avoid triggering PR compilation. No vehicle access.
+Commands used: git log/show/diff, source reads, branch/commit/push and draft PR API.
+
+Next: maintainer review, then authorized CI/unit/build validation on the exact PR
+head and separate physical HUD acceptance. Do not infer passing tests or installed
+behavior from this static review. The PR must remain a draft until validation.
+
+## Validação na preview oficial — 10/11/2026
+
+Autorizada execução de testes e compilação sobre a árvore pública da preview mais
+esta correção. Este novo commit não contém [skip ci], para acionar o workflow de
+regressões do PR168. O código e os testes do HUD permanecem idênticos ao commit
+7c565f2a. Nenhum workflow de release ou assinatura será disparado; sem veículo.
+
+Resultados desta execução ainda pendentes. Usar somente o SHA e os relatórios da
+CI desta árvore ao atualizar a validação pública. PR continua como rascunho.
+Comandos: git diff/check/commit/push; consulta de runs/jobs da CI pelo GitHub.
+
+## CarPlay test integration — 2026-11-12 (local branch `integration/carplay-v10`, not pushed)
+
+Worktree `C:\Users\vanes\StudioProjects\haval-carplay-test`. Contents:
+
+1. v10 `c93373e9` merged with rafaelcs28 `port/carplay-onto-v9` (netseek PR #16).
+2. Rafael's two fixes from the `.149` diag line.
+3. HUD referee change: the first source to share navigation wins (`docs/architecture/hud-guidance-arbitration.md`).
+
+Files touched by the referee change:
+- `hud/HudGuidanceArbiter.kt` (new)
+- `hud/HudOverlayController.kt`
+- `managers/AndroidAutoClusterController.kt` (v10 content plus `isNavigationActive()`)
+- `navigation/CarPlayExperimentalHud.kt`
+- `navigation/CarPlayHudPolicy.kt`
+- tests: `HudGuidanceArbiterTest`, `CarPlayHudPolicyTest`, `AndroidAutoCarPlayRegressionTest`
+
+Risks:
+- PR #16 says the CarPlay preflight fails at boot on `.149`. The cause is still open (rafaelcs28 PR #5).
+- CarPlay HUD text skips its earlier wait for confirmed-inactive AA. It is now shown whenever CarPlay is the first source guiding.
+- The HUD owner switch was not exercised on the car. A trace is logged as `hud_guidance_owner` in cluster-diagnostics.
+
+Next:
+1. Build the debug APK (CMake, npm and python3 asset generation).
+2. Install it on the car.
+3. Test AA-only, CarPlay-only and the handover.
+4. Propose the referee to Rafael on PR #16.
+
+Commands run: `:app:testDebugUnitTest` (see CHANGELOG-AI), Python guard tests.
+
+## CarPlay via the Android Auto approach — 2026-11-24 (local `integration/carplay-v10`, not pushed)
+
+State on the car (192.168.33.x via HAVAL_SEEK):
+- Debug build of 1f0c9930+ installed 11-22 18:36. Themes Minimalist 1.0.11 and ApexGT 1.0.20 were pushed into files/themes. Default 1.4.51 is only in the next APK.
+- **The CarPlay bridge pref is OFF on the car** (carplayBridgeAutomaticEnabled=false), set by hand. See the blocker below.
+
+Blocker found on the car (cold boot 11-22 18:38):
+- com.ts.carplay maps its AirPlay libs at process start (pid start ~11.8 s; libs loaded by the bridge's first decision at 22 s), so it is never "cold" for the bridge.
+- The paired iPhone keeps a DCM record, so quiescence is false (DCM_RECORD_NOT_RETAINED) and the bridge waits forever (CARPLAY_NOT_KNOWN_INACTIVE).
+- Meanwhile CarPlayPatchManager defers its boot reload to the bridge (automatic_bootstrap_owner), so CarPlay runs that boot without the v14 HVAC/camera patches. With the code default true, this would happen every boot.
+- Fix direction (not implemented): let the bridge piggyback the patch manager's existing boot restart. Arm the cold gate (opt-in nonce), then restart under the patch manager's current conditions, so the new CarPlay process waits at the gate and the bridge attaches cold. Or fall back to the normal reload when the bridge has not started an attempt within N s. Until then, the code default should be false.
+
+Next:
+1. Decide the default and the boot fix (above).
+2. Test with a SIM iPhone: carplay_session, carplay_navigation, navigation_owner CARPLAY, HUD TEXT, theme TBT text, carplay_cluster_map_wanted.
+3. Proposed follow-up: theme-agnostic TBT, so Telas can enable it and set size, position and style.
+
+### Update 2026-11-24 18:30 — bridge boot handoff
+
+- 4b48ceaa (installed 07:40): an idle automatic bridge no longer defers the boot patch reload. It arms `persist.haval.carplay.experimental_cold_hook` first (`prepareForPatchReload`).
+- Car start at 18:11 proved it: the gate was armed, the patch reload ran (patches loaded; host 3902→7259), and the restarted host was **cold**. The bridge chose COLD_ATTACH, but it saw the host only at +5.5 s, and the attempt failed with "Conservative cold startup window expired" (proof deadline = start + 9 s). That failure opened the circuit for this revision.
+- 71eafe40 (built, NOT installed; it includes the HUD session's 60d8dd6f): a 200 ms boost tick after arming, the md5 re-check skipped when already verified this boot, and durable `carplay_bridge_step` timings.
+- To test: when parked, install + AOT + `pm grant ... ACCESS_FINE_LOCATION`. Then reset the circuit with `am broadcast -a br.com.redesurftank.havalshisuku.CONFIGURE_CARPLAY_BRIDGE -n br.com.redesurftank.havalshisuku/.broadcastReceivers.CarPlayBridgeBootstrapReceiver --ez extra_enabled true --ez extra_retry true`. The next car start is the test; read `carplay_bridge_*` events. The HUD session holds the car until "car released".
+
+### Update 2026-11-25 08:45 — cold attach passes the gate
+
+- Boots 11-24 19:13 (f463f903) and 11-25 07:43 still failed on time. Each cold/clear observation (visibility probe `am stack list` over telnet) costs ~0.8–1.9 s at boot, and the cold lease TTL is 2.5 s. Failures: "Fresh projection quiescence unavailable" (lease lapsed before launch's check) and "Injector launch deadline expired".
+- 424b6561: COLD_ATTACH drops the serial proof after host_found; launch()'s own pre-launch observation renews the lease. A daemon renewer repeats the refreshColdAttachProof check in parallel (renews only on exact cold/clear, revokes on a visible projection or another host). The release waits for a lease ≤ 1 s old. recoverAttempt keeps the same-key lease, and publishSafety drops stale snapshots (both from marcelofp a4eccf1f).
+- Car boot 08:03 (424b6561): **the gate released at +5.79 s** (attempt +0.84, launched +2.6, cold_renewed +3.4 with probe 780 ms, resident_armed +5.06, lease 913 ms). The native install then failed with "Automatic eligibility lost before native preparation" (cold-state.json phase=failed, unpinned, hooks reverted). The OEM libs loaded after the lease lapsed.
+- a8edc807: the renewer keeps renewing after the release while the host is still cold (no OEM libs, so no session can exist) and stops at the first warm sample (`host_warm` step, with lease_age_ms). Post-release renewals claim only the sample's start.
+- Also merged for one car build (asked by the AVM/stream-hub and HUD sessions): feature/impulse-stream-hub (97365f5c) + 18a07fc4 (730254b1), the regression-test wording fix 59f7c5f9, and HUD 820e3634 (7c13fba7). AA cluster kill switch for the hub's GPU tee: haval_prefs aa_cluster_gpu_tee=false, then restart Impulse.
+- Installed 7c13fba7 at 08:41 (speed 0 confirmed), circuit reset, reboot 08:42. Read `carplay_bridge_*` events on the next boot (diagnostics log under /sdcard/Android/data/br.com.redesurftank.havalshisuku/files/cluster-diagnostics/, ordered by elapsedMs). Native state is in /data/local/tmp/impulse-carplay/runtime/<boot>-<pid>-<start>/cold-state.json (root).
+- Tests: :app:testDebugUnitTest 1017, only the 11 known Windows-only failures. Python guards: 57 tests, the same 16 POSIX-only failures. Nothing pushed.
+
+### Update 2026-11-25 18:52 — supervisor runs; slow boots miss the proof deadline
+
+- Boot 08:42 (7c13fba7): the supervisor never ran (empty supervisor log, no injector log), and one read-only receipt read hung 5 s (CommandTimeout, beginSeen=false). c4674402: launch() keeps the root console open until the supervisor's injector log exists (checked on the car's shell). This closes the hang-up race: there is no job control, so closing the console SIGHUPs a child that has not reached setsid yet. The receipt read is bounded to 2 s, and a timeout counts as Pending.
+- Boot 08:54 (old build, the install had silently failed): the bridge-mapping probe said "unknown" at +19 s, so the patch reload was deferred (bridge_state_unknown) and CarPlay ran without the v14 patches all boot. 7bd9c828: re-probe every 500 ms for up to 8 s off the main thread. The event now carries `probe=`.
+- Boot 18:22 (7bd9c828, the first boot of it): patches loaded, and the supervisor and injector ran (receipts, injector armed, exit 0). The attempt failed with "Cold startup deadline expired" at +9.0 s. On this loaded boot, launch took 2.0 s (the probe took 2.1 s), the injector 3.3 s (exit at +7.68 s), and the resident proof had 1.3 s left. CarPlay then started normally after the OEM gate's own 10 s timeout (native install failed closed, unpinned).
+- 234cce02 (built, NOT installed): when the lease is ≤ 1.5 s old, launch() skips the visibility probe and re-reads only the host; requireFreshSafety still needs an eligible packet. It saves ~1–1.5 s.
+- If loaded boots still miss: the remaining lever is the 10 s hold inside the patched TsCarPlayService (Rafael's cold-gate smali, md5 pinned as SERVICE_MD5). Changing it means a new patched APK and pins, so it is a decision for Marcel.
+- The TBT session has merged feature/tbt-host-card onto this tip as tbt-on-carplay-v10 (e20c0f0e), in its own worktree. It is not merged here.
+
+## Theme-agnostic turn-by-turn card — 2026-11-24/25 (local `feature/tbt-host-card`, from `integration/carplay-v10`, not pushed)
+
+Owner request 2026-11-22: TBT independent of the theme, the theme can override it, and Telas controls it (on/off, size, position, style, frosted glass). Design note agreed with the owner: `docs/architecture/tbt-host-card.md`. Owner decisions are in §9: dark translucent default on every theme with no blur; the themes' "Exibir Card de Navegação" retired; native map blur documented only; Sport left out.
+
+What changed:
+- Host injects the shared card (`assets/tbt/hostTbtCard.js`, generated by `cluster-widgets/source/v1.0/shared/tbt/build-host-card.mjs` from `shared/tbt` + `hostTbtCard.js/.css`). This happens only into themes whose `theme.xml` has `<TurnByTurn owner="host"/>`. An older theme (no element) keeps its own card (`TbtHostCardPolicy.loadedThemeSpec`, tested).
+- Kotlin:
+  - `models/ThemeTurnByTurn.kt`, `projectors/TbtHostCardPolicy.kt` (owner, placement, safe area, JSON) and `projectors/TbtHostCard.kt` (inject, feed, configure, sample).
+  - `InstrumentProjector2` hooks: page start/finish, `handleDataChanged`, `prefsListener`, the debug-HTML flag.
+  - `ThemeManager` parses `<TurnByTurn>`.
+  - Bridge 1.0.3: `getTurnByTurnHost()`.
+  - Six `CLUSTER_TBT_*` prefs.
+  - `ui/components/TbtCardSection.kt` replaces the "Navegação do Android Auto no painel" row in Telas; same `CLUSTER_SHOW_NAVIGATION` key.
+- Themes: Default 1.4.52 (APK), Minimalist 1.0.12 and ApexGT 1.0.21 (OTA, built into `Themes/v1.0/`, not published). They declare `owner="host"`, mount their own card only on an older host (`shared/tbt/tbtOwner.js`), and stop subscribing to the directions and radar keys when the host draws the card.
+
+Validation (Windows, JBR 21):
+- `:app:testDebugUnitTest`: 1029 tests, 11 failed (the same Windows-only 10 CarPlay `/bin/sh` + 1 steering CRLF hash), 1 skipped. New `TbtHostCardPolicyTest` (17/17 after the old-theme cases). `:app:assembleDebug -x installCarPlayAgentDependencies` builds; the APK carries `assets/tbt/hostTbtCard.js`.
+- `cluster-widgets npm run check` passes, including the new `dev/check-host-tbt-card.mjs` (10 cases). The stale version pins in `check-ac-focus-themes.mjs` (still 1.4.49/1.0.9/1.0.18 on the base) were updated.
+- ApexGT `npm run check` passes. Default, Minimalist and ApexGT build.
+- Headless Chrome 157 on the built packages: each theme mounts no card of its own when the host answers `host`, and the injected card renders at y=80 (ApexGT 130) with glass and no `backdrop-filter`. "Do tema" brings back Minimalist's opaque fill.
+
+Not verified: anything on the car. Look over the Android Auto/CarPlay map, Chromium 91 behaviour, the cost on the head unit (protocol in §6 of the note), and the Telas UI on device.
+
+Risks:
+- Stacking: owner chose "Always on top" (2026-11-25): z-index 2147483000, above every theme layer, so it can cover a theme popup while guidance shows.
+- Minimalist/ApexGT need publishing to the catalog branch before cars get them. Until then cars keep the theme-drawn card (fine).
+
+Next:
+1. Car session: install, check the default look on all three themes plus "Mostrar no cluster", then run the style cost protocol.
+2. Publish Minimalist 1.0.12 / ApexGT 1.0.21.
+3. Native map blur experiment only after `glass` is measured.
+
+### Update 2026-11-25 19:10 — CarPlay bridge READY at boot (first time on this car)
+
+- Installed 1f86bc46 at 19:02:53 = integration/carplay-v10 (234cce02) + merge of tbt-on-carplay-v10 (TBT host card). Pushed Minimalist 1.0.12 and ApexGT 1.0.21 into files/themes (md5 match). Deleted 4 stale bridge revisions in /data/local/tmp/impulse-carplay/versions (≈235 MB; /data 782 MB → 1.1 GB free). Rebooted at 19:04.
+- Boot 19:04: patches loaded. COLD_ATTACH at +0.79 s, launched +3.12, resident_armed +7.33, **gate released +8.05 s** (lease 32 ms), host_warm +9.59 (lease 1.57 s). Native `installed-pinned`, 9 replacements, pinned. Clean-map endpoint `armed`. **carplay_bridge_ready pid=5907 at +50 s.** The host maps both the OEM libs and libcarplay_video_bridge.so.
+- Wart: the first Java-endpoint wait failed at +31.6 s ("Resident proof deadline expired: Resident receipt read timed out", the 2 s receipt bound timing out repeatedly on a loaded boot). The next tick's recovery reached READY anyway. Worth a look: a longer bound for the java role, or count the stall, not fail.
+- TBT: `cluster_tbt_host_card action=inject` (glass, 0.62, x=960 y=80) on Minimalist; the cluster renders live (screenshot 19:10). Not yet seen with navigation or the Telas "Mostrar no cluster por 15 s" test.
+- Next: a CarPlay session with a SIM iPhone, to see whether the READY bridge gets video (Rafael's display-type-111 hypothesis). The HUD and AVM sessions are holding off the car until "car released".
+
+### Update 2026-11-27 07:05 — CarPlay UI regression: client refresh fixed, UI still unconfirmed
+
+- 11-25 19:07: an iPhone linked (car Settings showed it connected, link active), but no CarPlay UI and no dock/bottom-bar icon. Cause found: the boot patch reload replaces the CarPlay host, and the SystemUI/AppList refresh was skipped while a bridge attempt was in flight. The bridge's cold attach never refreshes (refreshClientsOnce is for its own warm restart only). Every boot with the bridge armed was left with stale clients.
+- ebf251ad: after our own host reload, refresh once the new host is warm. 11-25 19:29 showed a loaded boot keeping the host cold for >15 s, so the fail-closed check skipped it again. c91ef990: wait up to 45 s, then refresh anyway, on its own thread. Installed 11-25 19:40 after freeing /data (5 stale revisions in files/carplay-bridge plus 1 in versions). The installer refuses below ~1 GB free ("Requested internal only, but not enough space"), and every build stages a new 58 MB revision in both places.
+- 11-27 06:31 boot (c91ef990): the refresh ran (`carplay_client_refresh_after_reload host=host-warm waitedMs=27220`, SystemUI refreshed, AppList not running so it refreshes on launch). The bridge missed on a slow boot ("Cold startup deadline expired"; hooks reverted). CarPlay sessions were active 06:44–06:45 and again from 06:48, but `am stack list` showed no CarPlay task at 07:02. Whether the UI actually showed is NOT confirmed.
+- If the UI still fails with the hooks reverted, the remaining differences from v10 are the cold-gate TsCarPlayService (b61f0e4d vs v10's f0269fc6) and the gate hold itself. A/B next: bridge pref off (no gate) for one start.
+
+### Update 2026-11-27 07:20 — CarPlay UI back; guidance pipe confirmed; TBT pending a route
+
+- The user confirmed the CarPlay UI worked on the 11-27 06:31 boot (c91ef990 client refresh). TBT and map were missing: no CarPlay guidance event; the bridge missed its window (slow boot).
+- Binder codes verified against /vendor/framework/TsCarPlayAdapter.jar: ICarPlayService.startRouteGuidanceUpdates=7, stop=8, getLinkStatus=29, IRouteGuidanceUpdateCallback.onRouteGuidanceUpdate=1. The OEM app's NavigationProxy calls startRouteGuidanceUpdates only when mIsCarPlayConnect is set and the iPhone's navigation app state is active.
+- ec5e85be (installed 07:15:21, includes the stream hub's aed3574b as c19e4390): `carplay_guidance_trace` records the callback outcomes (sample state, maneuver, units, hasDistance, hasRoad, active; dropped_uid, unreadable, unexpected_code, resubscribe_refused). It is bounded to 40 traces per binding and never records road names.
+- First trace right after the install, iPhone in a CarPlay session (parked): state 0 → 3 (loading) → 5 (rerouting), maneuver -1/0, no distance, no road, so active=false. The pipe works (uid, parcel, codes). What arrives during a real route is still unknown: TBT shows only for state 1 (ROUTE_SET) with a road, a distance and a known unit.
+- Next: after a drive with a route, grep carplay_guidance_trace, carplay_navigation and navigation_owner in cluster-events-YYYYMMDD.log.
+
+### Update 2026-11-27 08:20 — CarPlay TBT on the cluster works; HUD needs work
+
+- Installed 68a1c47c at 08:16:40 (car parked). Commits since ec5e85be:
+  - f5f0ad97: stop+start of the guidance stream on CarPlay link-up and after 60 s of silence. The stream died across a reconnect.
+  - 3c65e47b: route state 6 (proceed to route) with a complete maneuver counts as guidance.
+  - 68a1c47c: iAP2 maneuver→AA turn tokens (CarPlayManeuvers), distance/remaining meters (unambiguous numbers only), remaining seconds. Shared card text-only hides only the glyph. Host card asset rebuilt. The session-up restart is skipped when guidance is live (it blinked ownership).
+  - Also picked: a2866f29 (hub detach fix, ad87f4a2).
+- Verified on the car with an Apple Maps route: trace `state=6 maneuver=11 turn=DEPART remainingM=450 timeLeftRaw=180` (seconds confirmed against "3 min"), navigation_owner CARPLAY, carplay_cluster_map_wanted=true. Cluster host card shows the arrow, Rua L, 5 m, 450 m, 3 min, 08:20.
+- Open:
+  1. HUD (display 4096, `screencap -d 5`) shows a checkered flag "0.5 km / 2 m" and a route ribbon, but no turn arrow or street for CarPlay DEPART. HudOverlayModel.tbtFor/hudIcon need a look for CarPlay tokens (DEPART at small distances).
+  2. The cluster map needs the bridge READY at boot; it keeps missing on slow boots.
+  3. The grey/garbled CarPlay video on reopen (no keyframe) is not investigated.
+  4. cluster-widgets check-ac-focus-themes fails on the unchanged tree too.
+
+### Update 2026-11-27 20:45 — frosted card; bridge READY again with b952f162
+
+- ec5e0f9b: host TBT card default opacity 70 % (was 62 %) plus a static frost grain and sheen (no live backdrop-filter; doc §6.1). Installed 20:25; the inject shows opacity 0.70.
+- Boot 20:09: resident armed at +8.86 s, then the release root command timed out. Boot 20:26: no attempt, because the 20:25 circuit reset was silently deferred (the bridge was still mapped in the host after the 20:09 attempt). Boot 20:29: the gate released at +8.9 s, but the OEM libs loaded only at +36.8 s and the lease (~1.4 s visual samples) was 3.6 s old, so the install lost eligibility.
+- b952f162: after release only every third renewer sample runs the visibility probe (host-only samples renew while the last probe was clear). carplay_bridge_reset_deferred is now durable. Installed 20:39:55. The circuit was cleared by deleting cpBridgeCircuitRevision/Identity from haval_prefs.xml with Impulse force-stopped, because a reset is refused while the bridge is mapped.
+- Boot 20:40: gate released at +6.7 s (lease 396 ms), libs loaded at +33.8 s, **carplay_bridge_ready at 20:42:53**. Native installed-pinned (9), endpoint armed, SystemUI and AppList refreshed.
+- Next: a CarPlay session with a route, to see whether the cluster map gets frames (Rafael's display-type-111 hypothesis). The HUD for CarPlay tokens is still open. The AVM session is waiting for a ~15 min car slot (MAPA 3D, Impulse Home only).
+
+### Update 2026-11-27 20:58 — CarPlay map reaches the native grant
+
+- f1e0915d: the CarPlay map's safetyUiClear now uses the shown-warning condition (active and not dismissed), like the AA map window. syncAaClusterMapWindow re-checks CarPlay eligibility. Before, the persistent belt/TPMS warning kept it at SAFETY_UI_ACTIVE.
+- With the bridge READY plus an Apple Maps route: eligibility ALLOWED → clean_map_request → endpoint accepted → GRANT_FAILED. 70d7ddca records the grant error: the second attempt (20:53) got `IllegalStateException: Native runtime activation failed: 6`, which is HookInstallResult.registrationUnavailable (activeApiOwner still set).
+- live_surface_activation.cpp keeps the owner only for installed(8), alreadyInstalled(9) and publicationFailedPinned(7), and Java accepts only 8, so the first attempt (20:50, error not recorded) most likely returned 7. That fits Rafael's hypothesis: the secondary display (type 111, "impulse-navigation-v1") cannot be published into a CarPlay session that started without it. Unconfirmed. After that, grants fail with 6 until the CarPlay host restarts.
+- Next: reboot, then connect CarPlay with a route. The first grant now logs carplay_clean_map_grant_error. If it is 7, the fix is to request or advertise the cluster display once the bridge is READY and before the iPhone session starts (the AA pattern), not when navigation begins.
+- Also open: HUD for CarPlay tokens (DEPART shows a flag, no street).
+
+### Update 2026-11-27 21:22 — bridge timing at boot: 2 of 7 READY; the 10 s gate is the limit
+
+Boots tonight, with the fix each one led to:
+
+| Boot | Result | Fix |
+|---|---|---|
+| 20:29 | libs at +36.8 s, lease lapsed | b952f162: fast post-release renewal |
+| 20:40 | **READY** | |
+| 20:57 | first post-release sample was the slow one | fcce3686: first sample host-only |
+| 21:02 | release timed out; the fresh-lease wait ate the budget | 7f23b997 |
+| 21:08 | lease lapsed; telnet samples take seconds at load 15 | a2a601e9: Shizuku host check |
+| 21:14 | 34 renewals, but inline full probes left a gap | 6fe46339: watcher thread |
+| 21:19 | load 18.7: a challenge root command timed out before resident_armed, at +9.1 s | |
+
+The remaining limit is the patched TsCarPlayService's 10 s onCreate hold (Rafael's smali, md5 pinned). Injection takes 3–5 s on a loaded boot, and the OEM libs load anywhere from 1.5 to 30 s after release.
+
+Options (owner's call):
+- (a) a longer hold (≤ ~15–18 s, below the 20 s service-start timeout) in a re-patched service APK;
+- (b) defer the patch-manager reload (and so the cold attempt) until boot load settles, at the cost of an unpatched CarPlay early in each drive;
+- (c) keep the current code (READY on some boots).
+
+The map grant after READY is also unproven: status 6 seen, 7 suspected (see 20:58).
+
+### Update 2026-11-27 21:35 — how a working CarPlay cluster implementation does it
+
+Static study of an existing working CarPlay-cluster implementation on this head unit (public release APK, read offline only; none of its code or binaries are copied here):
+
+- **Early bind mount before com.ts.carplay forks.** Its root helper runs at ~11.4 s, CarPlay forks at ~13 s. The mount covers a patched TsCarPlayService.apk plus the stock lib/arm64 dir with one extra native helper library, and an empty oat dir; the dalvik-cache entry is cleared. The mounted APK carries the stock file's mtime (otherwise a PMS rescan fails "Signature mismatch for shared user" and wipes CarPlay), and the stock APK sha256 is checked before mounting.
+- **Loading.** The patched service adds a tiny loader dex that calls loadLibrary on the helper at process start. The helper's constructor reads a hook mask from a /data/local/tmp flag file (an empty mask once broke every session).
+- **Display advertisement.** The helper hooks the AirPlay info-array builder (AirPlayInfoArrayAdd{Main,Alt}ScreenDisplay[WithViewAreas]) and advertises an alternate display at session setup (size, mm, fps 30/60). The phone then streams that display separately; the helper forwards it to the app and can ShowUI/ForceKeyFrame/ViewAreaUpdate.
+- **Consequence for our bridge.** Our secondary display ("impulse-navigation-v1", type 111) is only added at Surface-grant time, mid-session, after the phone has read the display list. That matches the native grant failure (6 after a pinned 7) and Rafael's .153 zero frames. The Frida cold attach also races a 10 s gate that loaded boots miss (2/7 READY tonight).
+- 16 s gate APK built and verified but **not** embedded or installed: TsCarPlayService gate const 0x2710→0x3e80 at dex 0x270f86 in ImpulseColdStartGate.awaitController, re-signed with the debug key; in the scratchpad (gate16). It would only raise the READY rate; the advertisement problem remains.
+- Decision pending (owner): (a) re-architect to the early-mount + advertise-at-setup design, or (b) keep the Frida bridge and make it advertise display 111 from READY, which still needs READY before the phone connects.
+
+### Update 2026-11-30 19:25 - CarPlay helper stage 1 on the car; hotspot sharing fixed
+
+- Stage 1 (docs/architecture/carplay-early-mount-cluster.md) mounted by hand and validated without a phone: helper loaded in com.ts.carplay (pid 29996), all import slots found, nothing rewritten, no crash. Sources: scripts/carplay-cluster-helper/impulse_cp_cluster.c (fcc7b2d1), scripts/carplay-patches/patch_cluster_helper_loader.py. Undone by a reboot. NOT embedded in Impulse. The Frida bridge pref is OFF on the car (since 11-27), its gate property is empty.
+- Open on stage 1: the owner checks CarPlay with an iPhone on this host. Then stage 2 (advertise the alternate screen; mprotect the RELRO page).
+- scripts/Share-Internet-And-Connect.ps1 (a85585cc here; same edit uncommitted in the main checkout, where the owner runs it): the car had a 155-byte stub of share_internet.sh, the Telnet presence check matched its own echo, dnsmasq had no forwarders (Android chose the dead vlan13 upstream). Now md5-checked, DNS DNATed to 8.8.8.8, success only from the car's own line. The car's uplink to the `seek` phone hotspot (2.4 GHz ch 1) is itself intermittent.
+- Still open: HUD for CarPlay turns (DEPART), D0 projection size above the bottom bar (owner, 11-27), grey CarPlay video on reopen, CarPlayPatchManager mount without stock mtime, gate16 APK parked in the scratchpad.
+
+## CarPlay cluster helper stage 2 — 2026-11-30 (integration/carplay-v10, local)
+
+- Files: `scripts/carplay-cluster-helper/impulse_cp_cluster.c` (stage 2), `impulse_cp_shim.c` (loader in
+  place of libcarplay_jni.so, no APK change), `mount_test.sh`, `docs/architecture/carplay-early-mount-cluster.md`.
+- Finding: the OEM stack never lists `altScreen` in `enabledFeatures`, so the phone ignores any second
+  display. The helper adds it plus the display, and keeps type-111 streams away from the OEM decoder.
+- Correction: stage 1 was never validated with a phone. CarPlayPatchManager put b61f0e4d back at 19:22:53
+  (ForegroundService recreated) and restarted the host without the helper.
+- Validation: off-process smoke on the car (real OEM libs, mock stack, shim), 0 failures. Not mounted in
+  CarPlay: the car was in gear. Next: parked, `mount_test.sh on`, connect an iPhone with a route, read
+  `status.log` and `alt.h264` (root).
+- Risk: the helper runs in the system-uid CarPlay host. `mount_test.sh` rolls back if the host is unhealthy;
+  a reboot undoes the mount.
+- Noticed, not investigated: today's log has 400 `webview_watchdog_reload` events, all card 3 / screen
+  aircon, one every ~15 s since 18:11 (11-28 had 7 on card 3).
+
+### Update 20:25
+
+First run with an iPhone (20:06-20:14): the session looped, because the display was listed without the
+feature; the phone did not offer altScreen. Helper removed, CarPlay stock. The fix (feature first, variant
+ladder, automatic shut-off, request log) passes the off-process tests on the car (0 failures) and is not
+mounted. No iPhone session has started since the removal. Next: owner's OK, `mount_test.sh on`, connect.
+
+### Update 20:40
+
+The iPhone accepted the display and streams a clean 1920x720 map (stage 2 proven). Stage 3 (forward,
+decode, draw on D3) is written: `CarPlayClusterVideoHost/Decoder/StreamProtocol`, helper stage=3. Build ok;
+1042 unit tests, 11 known Windows-only failures; off-process helper tests 0 real failures. Not installed.
+Next: install Impulse + helper stage 3 (parked), then the mount at boot (stage 4).
+
+### Update 21:05: the CarPlay map draws on the cluster
+
+Installed 20:51 (parked): Impulse with CarPlayClusterVideoHost + helper stage 3 by manual mount (a reboot
+removes it). Live 21:03:58 with an iPhone and Apple Maps. Fixed: avcC/key-frame restart loop. In the tree but
+not on the car: a main-screen restart inside a healthy session no longer counts as a short session. Unit
+tests 1043, the 11 known Windows-only failures. Next: stage 4 (mount at boot), drive test, AA handover.
+
+## CarPlay cluster helper stage 4, map layout, D0 safe area — 2026-12-01 (integration/carplay-v10, local)
+
+- Files: CarPlayClusterHelperManager, assets/carplay_cluster (2 libs, script, SHA256SUMS), build.sh, helper
+  (safe areas, crash guard), CarPlayPatchManager hooks, CarPlayClusterVideoHost fades, bridge default off.
+- Validation: assembleDebug; 1046 unit tests, the 11 known Windows-only failures; Python guards 57/16
+  POSIX-only (same as before). NOT on the car: helper off-process tests, boot mount, fades, D0 safe area.
+- The car rebooted after 2026-11-30 21:10 (IP .155), so the manual mount is gone. The AVM session asked for
+  ~15 min of car time; only the owner frees the car.
+
+### Update 2026-12-01 19:25
+
+Off-process helper tests on the car: 0 real failures (main safe area, map safe area, ladder, crash guard). Installed
+19:23 (parked): Impulse mounted the helper itself (CPCL_MOUNTED), replaced the idle host once, hooks installed, the
+start counter cleared after 20 s. Pending: a head-unit reboot (boot mount), an iPhone session (fades, safe areas, D0).
+
+### Update 2026-12-01 19:55
+
+Boot mount proven (reboot 19:29). Map live with AA fades and safe area; main safe area accepted. Fixed in the
+tree, not installed: inset 41 instead of 60 (view 700 for 720 lines); the live config on the car was set to 41.
+Open: owner's choice on the smaller 2x CarPlay UI, drive test, AA handover, card changes.
+
+### Update 2026-12-01 19:55 (second)
+
+Owner report: CarPlay grey/partial on D0 after coming back to it, and the dock shows the phone-link icon while
+CarPlay is in the background. Written, not installed: the helper asks for a main-screen key frame after each
+CarPlayScreenInit (300/1000/2500 ms), and the dock follows CarPlayNavigationMonitor's session. Not checked in
+the car: the hook on libCarPlayAPI (run the jni smoke before installing), and whether the key frame cures it.
+
+### Update 2026-12-01 20:05
+
+Installed 19:55 (5c751c39): hook on CarPlayScreenInit active in CarPlay (jni smoke passed). Three reopens on D0
+asked for key frames (rc=0); the one captured (19:58) was clean, and the picture ends at y=660 (inset 41). Not
+exhaustive. Found: the update reload dropped a connected iPhone; fixed in cbf46949, not installed. Cherry-picked
+the AVM session's 4a1c7c58 (hub MAPA widget from CarPlay): reviewed, unit tests only, never on a car.
+
+### Update 2026-12-01 20:12
+
+Installed 20:08:50 (1eb35b30 tree: cbf46949 + hub map 643875bd). CarPlay host kept (pid 19263, session active), D3
+map live 10 s after Impulse restarted, dock shows CarPlay with Home in front, map also on card 1 graphs. Hub map
+stream published as available (-> 1). Not checked: a MAPA widget on screen (-> 2), driving, AA handover.
+
+### Update 2026-12-02 13:20 (read-only checks)
+
+- MAPA widget with CarPlay: not testable today, the phone session is Android Auto (widget shows the OSM map).
+- TBT host card "frost": by design (ec5e0f9b, tbt-host-card.md 6.1) a static noise texture plus tint; a CSS
+  backdrop blur never reaches the native map layers under the WebView. A real frost over the map needs a native
+  blurred copy of the map under the card (proposal, not built).
+- system_server OutOfMemoryError in rikka.shizuku.Jj.run: 6 crashes, all in the boot of 12-01 05:30 (first
+  +2.5 h, then about every 75 min). None in later boots, none of which ran that long. Impulse runs about 155
+  Shizuku commands per minute (ShizukuCmdStats: am stack list, dumpsys activity/audio). Lead, not proven: a
+  per-command leak in Shizuku's server-side stream reader. Heap over 5 min (15-24 MB) shows GC noise, no trend.
+
+### Update 2026-12-02 13:45
+
+Native frost under the TBT card over the AA/CarPlay map: `ClusterCardFrost` (+ frostSource() in both map
+hosts, projector wiring), design in tbt-host-card.md §10. Build ok, 1049 unit tests with the 11 known failures.
+Not installed; the car's session today is Android Auto, which exercises the transform path.
+## Backlog de configurações (nav / AA / CarPlay / A/C) — 25/11/2026
+
+Só documentação; nenhum código alterado. Notas do owner para tocar depois, com o
+mapeamento de código em `docs/handoff/BACKLOG-CONFIG-NAV-AA-CARPLAY-AC-2026-11-25.md`:
+remover "Mover navegação para o cluster ao iniciar"; renomear/reposicionar
+"Navegação do Android Auto no painel" (não é só texto: hoje só gateia o curva a
+curva do tema); inventário de outras opções AA/CarPlay; remover o toggle "A/C pelo
+Haval H6 3D" mantendo API; nova opção para manter o app de A/C do carro desativado.
+Riscos: 4a muda o contrato da API do viewer; 4b perde a aba de A/C da nav-bar.
+Comandos: só leitura (grep/sed). Testes: nenhum (não aplicável).
+
+## Configurações nav/AA/A-C — implementação parcial — 27/11/2026
+
+Itens 1, 4a e 4b do backlog implementados (detalhes e decisões no topo de
+`docs/handoff/BACKLOG-CONFIG-NAV-AA-CARPLAY-AC-2026-11-25.md`). Item 2 aguarda decisão.
+Arquivos: DisplayAppLauncher.kt, HvacPanelSuppressor.kt, HvacSuppressionPolicy.kt (+teste),
+ServiceManager.java (guard do resume), StealthModeManager.kt, SharedPreferencesKeys.kt,
+ViewerClimateBridgeService.kt, BasicSettingsScreen.kt.
+Riscos: auto-start de AA/CarPlay passa a abrir no D0; viewer ganha a entrega do A/C sem
+toggle; com 4b ligado a aba de A/C da nav-bar não abre. Sem teste no carro.
+Comandos: gradlew :app:assembleDebug, :app:testDebugUnitTest (814, 1 falha pré-existente
+de hash CRLF em SteeringWheelNativeConfigSourceContractTest). Nada commitado.
+
+## Item 2 do backlog — 30/11/2026
+
+CLUSTER_SHOW_NAVIGATION controla curva a curva e mapa no D3. v10: AaClusterDemandPolicy (+teste),
+AndroidAutoClusterController, TelasScreen, SharedPreferencesKeys, ThemeBridgeImpl (comentário),
+HvacPanelSuppressor (reconcile). CarPlay: worktree haval-carplay-nav-toggle. Nada commitado; sem
+carro nem validação visual. v10: assembleDebug ok; 817 testes, 1 falha pré-existente (CRLF).
+Próximo: instalar e testar no carro; juntar a parte CarPlay quando integration/carplay-v10 entrar.
+
+## Barra inferior v2 "Grande" (90 px) e timeout de popups — 01/12/2026
+
+Pref `bottomBarSize` (normal/large, padrão normal), só v2; em Configurações e no painel ⇅ da barra,
+aplicada ao vivo. Altura e overscan em `utils/BottomBarGeometry.kt`: valores salvos seguem relativos à
+barra de 60; a Grande soma 30 uma vez (depois do 3x de apps restaurados). Barra oculta mantém a faixa
+de toque de 40. Tamanhos do layout em `V2Metrics`/`largeV2Metrics`; tile do app 72→56 conforme a quantidade.
+Popups de ventilação/A-C, modos e HUDs de temperatura/volume fecham após 5 s sem toque (`PopupIdleTimeout`);
+os HUDs continuam saindo 1 s após soltar.
+Arquivos: BottomBarService, BottomBarUI, BottomBarV2Components, BottomBarState, SharedPreferencesKeys,
+BasicSettingsScreen, DisplayAppLauncher, StealthModeManager, BottomBarBootReceiver + testes.
+Riscos / conferir no carro: AA D0 em 1920x630 (toques, achatamento 12,5%), CarPlay D0 (30 px a mais sob a
+barra), Impulse Home, YouTube, ocultar/mostrar a barra; app com override redimensionado pelo Impulse pode
+guardar a faixa extra ao ocultar (comportamento que já existia com o overscan salvo).
+Comandos: :app:assembleDebug, :app:testDebugUnitTest (825, 1 falha pré-existente CRLF),
+BottomBarRenderTest no emulador (5 ok). Sem teste no carro.
+
+### Update 2026-12-02 14:20: merged into v10 and pushed
+
+origin feature/new-screen-enhancements-v10 = 5c889981 (fast-forward from 9bd2a061): local v10 up to e119ed2d plus
+this branch. Conflicts: v10's single cluster navigation switch (new key) kept, host TBT settings kept; AA map
+= v10 demand policy && navigation owner; stream hub keeps the CarPlay source; GlFanout camera BGR + CarPlay
+branch. 1061 unit tests with the 11 known failures; CarPlay guards unchanged by the merge (127 run, same
+failures before and after). The car runs the 13:47 build (frost) without 481247c5/e119ed2d/the bar option.
+Frost on the car (13:48, CarPlay day map): soft blur under the card confirmed by screenshot; cost not
+separable from gfxinfo (31% janky frames over 40 s for the whole app, no baseline).
+Main checkout's local v10 is behind origin: fast-forward it when no session is editing there.
+
+### Update 2026-12-02 18:55
+
+Installed the merged v10 build (code of 5c889981) at 18:52:25, parked. The boot of 18:02 mounted the helper
+by itself (CPCL_MOUNTED, one host reload); the install found it in place (CPCL_ALREADY) and kept the host.
+No crash. Not checked: an iPhone session on this build, the camera at full rate/resolution.
+
+## Cluster navigation switch: single switch and CarPlay gate (v10) — 2026-12-02
+
+- Files: navigation/CarPlayClusterController.kt, ui/components/TbtCardSection.kt, ui/screens/TelasScreen.kt and docs/handoff/BACKLOG-CONFIG-NAV-AA-CARPLAY-AC-2026-11-25.md.
+- Behaviour: CLUSTER_SHOW_NAVIGATION (default ON, new key) now gates the AA map, the CarPlay map and the TBT card. The only switch for it is in Telas "Exibição do cluster".
+- Commands: `gradlew :app:assembleDebug :app:testDebugUnitTest -x installCarPlayAgentDependencies --continue`. The build passed. Tests: 1061 ran, with the same 14 failures as the baseline.
+- Risks: not validated on the car. Turning the switch off while CarPlay is streaming should detach the map through reconcile("setting").
+- Next: install on the car and check AA and CarPlay with the switch on and off. Delete the superseded branch and worktree feature/cluster-nav-toggle-carplay once the owner OKs it.
+
+### Update 2026-12-02 20:05 (read-only investigation: steering keys, WARN dismiss, Shizuku OOM)
+
+- Steering volume + BACK dead after installs: ROOT CAUSE PROVEN. `com.beantechs.inputservice` writes its per-scene key
+  maps (`key_default_scene`, ...) into its own cache dir (ACache) only in `InputServiceApplication.onCreate`, and
+  re-reads them on every key (`InputController.injectKeyEvent`). `/data` is 92% full (905 MB free; `/data/local/tmp`
+  holds 2 GB of old APKs/traces), so `adb install` makes installd trim app caches: at 18:51 it emptied the cache of
+  inputservice and ~12 other apps. From then on every key is received (logcat `BeanInputService ... s1={2006,1}`,
+  2006 = METER_BACK) but maps to nothing: no volume, no BACK to Impulse (no `cluster_input_key` after the 13:47 and
+  18:52 installs). The 19:56 WARN report is this. Recovery: reboot (or restart the inputservice process).
+- Shizuku server OOM (`rikka.shizuku.Jj.run`): MECHANISM PROVEN IN CODE, not measured. Shizuku 13.6.0 r1086
+  RemoteProcessHolder (`Fl`) links a DeathRecipient to the client's long-lived IShizukuApplication binder on every
+  `newProcess` and never unlinks, so each command's holder + java.lang.Process stays reachable until Impulse dies.
+  ~160 cmds/min (am stack list, dumpsys activity/audio); heap growth limit 96 MB; Jj.run is only where the 8 KB
+  transfer buffer allocation fails. Fix belongs in Impulse: stop forking per command (binder calls via
+  ShizukuBinderWrapper for the pollers, one persistent shell or a UserService for the rest).
+- No code changed. Commands: adb/telnet reads, kill -3 of inputservice (stack dump only), apktool of the OEM
+  inputservice and Shizuku APKs in the scratchpad.
+
+### Update 2026-12-02 20:17: /data cleanup and reboot (owner approved)
+
+Deleted from /data/local/tmp only the stale test APKs (impulse-*, viewer-*, havalh6*, h6-introfix), sys.trace,
+sched.trace, v2all.log, abtest.log.1. Kept frida binaries, osm.tar, impulse_ce.tar, aa_patches, carplay_patches,
+tailscale, themes, scripts. /data 92% -> 77% (2.4 GB free). Rebooted 20:10:25; inputservice ACache rebuilt
+(18 key-map files at 20:10). After the reboot the car is on the home LAN at 192.168.1.69 (the PC left the
+SoftAP). Steering keys not yet pressed/checked on this boot.
+
+### Update 2026-12-02 20:20: bottom bar Grande at 80 px, wider normal gaps, "Configurações" shortcut
+
+- Grande (v2 large) is now 80 px, not 90. The owner chose it from emulator renders at 70/75/80/90
+  (BottomBarRenderTest#renderCandidateHeights). The large sizes still come from the 90 px design;
+  largeV2Metrics blends each size between it and the normal bar by height. Fonts round to whole sp, because
+  half sizes made Michroma's "ENVIAR" read "ENMAR". Overscan follows automatically: +20 px for Grande, AA at 1920x640.
+- Normal v2 dock gap is 12 dp (was 10). 14 would push out the dynamic slot with 7 pinned apps (new unit test).
+- In the apps popup, the "Ajustes" shortcut is now "Configurações" with the GWM logo.
+- Files: utils/BottomBarGeometry.kt, models/BottomBarState.kt, ui/components/BottomBarV2Components.kt,
+  ui/components/BottomBarUI.kt, BottomBarGeometryTest, BottomBarV2LayoutBudgetTest, androidTest BottomBarRenderTest.
+- Commands: `gradlew :app:testDebugUnitTest -x installCarPlayAgentDependencies` (bar suites all pass;
+  CarPlayBootstrapRootTest, CarPlaySafetyPublicationGateTest and SteeringWheelNativeConfigSourceContractTest fail
+  the same without this change: /bin/sh and CRLF on Windows), `gradlew :app:assembleDebug` passed, and
+  BottomBarRenderTest ran 6/6 on emulator hudtest.
+- Build note: on Windows `installCarPlayAgentDependencies` cannot start `npm` (Gradle Exec needs npm.cmd), so builds
+  need `-x installCarPlayAgentDependencies` while node_modules exists. Not fixed.
+- Risks: not checked on the car (AA at 640, CarPlay D0, hide/show). Popups keep their normal size above the taller bar.
+- Next: install on the car, check Grande + normal with 7 apps, and check AA above the bar.
+
+### Update 2026-12-02 19:40: Impulse CPU with the CarPlay map (measured, not fixed)
+
+Build 13ada156 installed 19:26. 30 s sample, CarPlay map live on D3, Impulse Home in front with camera + map
+widgets: Impulse 26.7 s of CPU in 29.8 s (about 89% of one core). Per thread: impulse-streams 18.6% (GL fan-out for
+the widgets), RenderThread 16%, main 10%, Chrome_InProcGpu 9.6% (theme WebView), Adreno driver threads 8.9%,
+impulse-cam-reader 5.2%, hwuiTask1 3.8%, CarPlayClusterLink 2%. The app's windows drew 16 frames/s.
+Lead: each map frame on the D3 TextureView redraws the projector window (RenderThread + WebView functor);
+the frost's getBitmap at 5 Hz also goes through RenderThread. Not yet separated by an A/B.
+
+### Update 2026-12-02 20:02: first A/B with the perf switches (87090b39 installed 19:56)
+
+25 s per run, CarPlay map live, % of one core (Impulse total / RenderThread / adreno / surfaceflinger):
+all on 21.6/5.9/1.5/6.3; frost off 20.9/5.1/0.8/6.7; widgets off 26.6; map off 14.9/0.9/0.1/27.4;
+all off 26.2; all on again 53.3 (streams 14.2, adreno 5.9). Not controlled: YouTube was in front for the first
+runs and Impulse Home's widgets appeared during the last ones (streams 0 -> 14%), so only frost (~1%) and the map
+view (~6-7% in RenderThread + driver) are separable. surfaceflinger jumps from ~6% to ~27% at the third run for an
+unknown reason (screen change on D0?). Rerun with Impulse Home in front for the whole series.
+
+### Update 2026-12-02 20:08: A/B rerun with Impulse Home in front (camera + map widgets)
+
+% of one core (total / streams / RenderThread / adreno): all on 54.5/13.6/6.8/5.8; frost off 44.0/11.8/3.9/4.8;
+widgets off 39.3/7.4/5.1/1.5; map off 32.9/10.7/1.5/3.2 (YouTube was in front for this run); all off 30.0/6.3/1.4/0.2;
+all on again 33.7/5.3/6.3/2.5. Same settings gave 54.5 and 33.7: the widgets' load varies a lot, so only the
+direction is reliable. Reading: widget drawing ~6-8% in impulse-streams plus ~4% driver (texture uploads stay when
+switched off, ~6%); the CarPlay map's window redraws ~5% RenderThread plus driver; frost 1-3% (its getBitmap goes
+through RenderThread). Base without the three ~30%. surfaceflinger ~30% system-wide throughout.
+
+### Update 2026-12-02 20:35: SurfaceView build installed, NOT verified
+
+ea1c777a installed 20:30:46 (car rebooted ~20:10, IP .151; helper mounted at boot). No CarPlay session after the
+install (carplay_session stopped), so the new map path, the frost source and the CPU saving are all unchecked;
+the A/B run at 20:33 had no map and is not comparable (theme WebView GPU 20-34%, cause unknown). Next: with
+CarPlay guiding, check surf_d3 screenshot, logcat CarPlayClusterGl errors, then rerun impulse-ab.sh. Not pushed.
+
+### Update 2026-12-03 07:25: SurfaceView map VERIFIED on the car, CPU A/B
+
+ea1c777a (installed 2026-12-02 20:30) with CarPlay guiding: map live on D3 at 07:20:47 ("map window=0,0,1920,720"),
+SurfaceFlinger lists the new SurfaceView, no CarPlayClusterGl errors, screenshot shows fades, theme on top and the
+frosted card. A/B 25 s per run (`smoke/ab.rt`), YouTube/Home in front, no widgets active, % of one core
+(Impulse total / RenderThread): all on 18.2/2.0; frost off 13.2/0.9; widgets off 18.1; map off 12.8/0.7;
+all off 13.1; all on again 19.3/2.6. RenderThread with the map fell from ~5.9 (TextureView) to ~2.0. The map itself
+now costs little; most of the remaining ~5% is the frost (readback + ImageView invalidate at 5 Hz).
+All debug.impulse.* switches set back to 1. Pushed to origin v10 after merging edad9788.
+Next (optional): cheaper frost (lower rate, or capture only when the map frame changed); same SurfaceView path for AA.
+### Update 2026-12-02 20:35: plan written (no code)
+`docs/handoff/PLAN-BOOT-BACK-AND-SHIZUKU-2026-12-02.md`: pre-start BACK detection (needs one cold-boot trace to find
+a warning-onset source first), Shizuku persistent-shell transport then binder reads for the 3 hot pollers, and an
+inputservice cache watchdog. Measured on the new boot: 159 Shizuku cmds/min, ~100% from 3 DisplayAppLauncher helpers.
+
+### Update 2026-12-03 07:20 — warn delay report (boot 06:32)
+- inputservice ACache intact (files rewritten 07:15), /data cleanup holds → not the cache-trim failure.
+- cluster-events-20261203: tirepress card 06:32:23 → first BACK reaching Impulse 06:35:22, cleared at once; belt card 07:00:13 → first BACK 07:00:44, cleared at once. No warning/BACK events 07:07–07:14.
+- logcat had rolled (starts 07:13:51), so we cannot see whether earlier BACK presses reached the OEM inputservice. Next step: durable key trace (plan doc step 1) or pull logcat within 2 min of a repro.
+- Side finding: `webview_watchdog_reload card=3 screen=aircon` every ~15 s all boot (162 since 06:32) — the theme heartbeat stalls on the aircon screen. Not investigated.
+
+### Update 2026-12-03 — boot key trace (plan section 1, step 1) implemented
+- New `app/src/main/java/.../diagnostics/BootPrestartTrace.kt` + `app/src/test/.../diagnostics/BootPrestartTraceTest.kt`.
+- `ServiceManager.java`: new `onInputListenerRegistered(mode)` after both registrations → durable `input_listener_registered` + `BootPrestartTrace.captureOnceAsync`. Only change in that file.
+- One Shizuku command per boot (`sh -c "logcat -d -b all -v epoch | grep -iE …"`), only if uptime < 5 min. No behaviour change.
+- Build: `:app:assembleDebug -x installCarPlayAgentDependencies` OK in the shared checkout (the npm Exec task cannot start `npm` from Gradle on this Windows box: pre-existing). Unit tests could not compile in the shared checkout because a parallel session's in-progress UI work leaves `DriveModeBadgeTest`/`FanDragStepTest` unresolved; a clean-worktree test run then failed with "disk full" on the PC (C: 3.9 GB free), worktree removed. BootPrestartTraceTest has NOT run yet.
+- Not committed, not installed on the car. Car test (owner): cold boot with a visible warning, press BACK before Impulse is up and again 3+ s later; then pull cluster-events and grep `boot_prestart|input_listener_registered`.
+
+### Update 2026-12-03 07:40: Grande 75 px, adaptive dock gap, swipe DOWN closes an app, bigger app icons (installed)
+
+- Grande (v2 large) is now 75 px (BottomBarGeometry.LARGE_HEIGHT_DP; it blends from the 90 px design).
+  AA above it should be 1920x645.
+- The standard v2 dock gap adapts (normalV2Metrics): 22 dp with few apps, narrowing to 12 dp with a full
+  dock (7 apps + projection), always leaving room for the dynamic slot. The large bar keeps its own gap.
+- App glyphs are 4 dp bigger (appTile - 10) inside unchanged tiles, so the dock width does not change.
+- Closing an app is now a swipe DOWN on its tile (dockSwipeDownToClose), so a swipe up that starts on a tile
+  reaches the bar's swipe-up action. Swiping down elsewhere on the bar still hides it.
+- Built in a separate worktree (../haval-bar-build, HEAD + only these hunks), because Config Reorg had
+  uncommitted work in the same files. Committed with git apply --cached; that work was left unstaged.
+- Commands: `gradlew :app:testDebugUnitTest --tests "*BottomBar*" :app:assembleDebug -x installCarPlayAgentDependencies`
+  passed. Installed on the car 07:39 (push + pm install -r -t), then `cmd package compile -m speed -f`.
+  The car screenshot shows the bar up. Gestures and Grande are not yet tried by hand.
+- Disk: C: hit 0 MB free mid-build. Stopping the hudtest emulator freed ~3.8 GB; 2.5 GB free after the build.
+- Correction 07:45: the 07:39 install was cut from edad9788 and lacked ea1c777a (CarPlay SurfaceView). Merged
+  origin v10 (6cda29d4) and reinstalled from it at 07:45:34 + compile -m speed.
+- Next: owner tries swipe-down close, the gap, and Grande 75 on the car.
+
+## Service on the main screen: swipe-up buttons and the cluster projection service — 2026-12-03
+
+- Files: models/BottomBarState.kt (SwipeUpAction only), models/SharedPreferencesKeys.kt, services/BottomBarService.kt, ui/components/BottomBarUI.kt (performSwipeUpAction only), ui/components/ServiceChoiceButtons.kt (new), managers/ClusterServiceStartLatch.kt (new), managers/AndroidAutoClusterController.kt, navigation/CarPlayClusterController.kt, ui/screens/BasicSettingsScreen.kt and ui/screens/TelasScreen.kt. Test: models/ServiceChoiceTest.kt.
+- Behaviour: the swipe-up options are now selector buttons, with Impulse Home first while it is installed. "Iniciar serviço na projeção no cluster" is in Telas, below the AA/CarPlay switch, and uses the same options (CLUSTER_PROJECTION_START_ACTION/_PACKAGE). It fires when the app is moved to D3, and once per trip when the AA/CarPlay cluster map starts.
+- Commands: built in an isolated worktree that had only these hunks, with `gradlew :app:assembleDebug :app:testDebugUnitTest -x installCarPlayAgentDependencies --continue`. The build passed. 1067 tests ran with the same 14 pre-existing failures.
+- Risks: not tested on the car. The chosen app can cover AA/CarPlay on the main screen when the map starts. An older build reads "impulse_home" as Impulse Drive. The main checkout is shared with other sessions, so stage hunks only. The C: drive ran out of space during one build.
+- Next: on the car, test swipe up with Impulse Home installed and uninstalled, and the service start for AA and CarPlay on a trip.
+
+### Update 2026-12-03 07:55: CarPlay card frost drawn by the GL renderer (5a883220, merged as 01767cae)
+
+- Change: with CarPlay's map, ClusterCardFrost no longer reads a 240x90 copy back and redraws its ImageView at 5 Hz.
+  It hands the card rectangle to CarPlayClusterRenderer.setFrost (Source.drawFrost); the renderer draws each new
+  frame small into its texture and, inside the card's rounded rectangle, shows a 9-tap blur of it in the same
+  pass. Android Auto (TextureView) keeps the ImageView path. Files: projectors/CarPlayClusterRenderer.kt,
+  ClusterCardFrost.kt, CarPlayClusterVideoHost.kt.
+- Commands: `gradlew :app:assembleDebug :app:testDebugUnitTest -x installCarPlayAgentDependencies --continue`:
+  build passed; 1063 tests, the same 14 Windows failures (CarPlayBootstrapRootTest, CarPlayResidentProofTest,
+  CarPlaySafetyPublicationGateTest, SteeringWheelNativeConfigSourceContractTest).
+- Car: installed 07:52:10 (parked check in the script), merged with the bar session's 6cda29d4/5dc3ffcc so its
+  bar changes stay. Map live 07:52:24. Frost proven by screenshots with debug.impulse.frost 0/1: the difference
+  follows the map's edges and stops at the card's rounded border.
+- A/B (Impulse's own app in front on D0, so the base is high: ~43%): total all_on 46.3 / widgets_off 43.3 /
+  map_off 43.8 / all_off 43.2 / all_on_again 49.3; RenderThread 9.9 / 8.9 / 10.4 / 10.2 / 11.3. The frost and the
+  map no longer show in RenderThread (before: frost off took RenderThread 2.0 -> 0.9 and total -5). The frost_off
+  run (72%, streams 9.4) had widgets streaming and is not comparable. surfaceflinger ~17% with the map vs ~10%
+  without: composing the map surface, outside Impulse.
+- Risks: blur look differs slightly from the CPU box blur (not compared side by side by the owner).
+
+### Update 2026-12-03 07:55 — install of the boot trace was overwritten
+- 07:48 installed this checkout's APK (built 07:28, contains BootPrestartTrace). Verified on the car: `input_listener_registered mode=explicit` at 07:48:26.
+- 07:52 the CarPlay session installed `haval-carplay-test` (integration/carplay-v10 @01767cae, APK 187402504 B, built 07:49) over it. That APK has NO boot trace (`grep -c boot_prestart_trace base.apk` = 0): my 3 files are still uncommitted here, and the other session committed its own work on v10 (489fc88e, e42f5342), which was merged into integration.
+- Installed build is `status=speed`; inputservice ACache intact; /data 83%.
+- To get the trace onto the car it has to be committed on v10 and merged into integration/carplay-v10 (the car build source), then built and installed from there.
+
+### Update 2026-12-03 — one branch for all sessions (owner's decision)
+- All sessions work in the main checkout on `feature/new-screen-enhancements-v10`; `integration/carplay-v10` (haval-carplay-test) and `bar-work` (haval-bar-build) are retired. Backups: `backup/v10-local-20261203`, `backup/integration-carplay-v10-20261203`, `backup/bar-work-20261203`.
+- origin v10 = `35d5c014`: origin 6628165c + CarPlay frost (3683e308, c3f59c3d) + boot trace (35d5c014). The local duplicate e42f5342 (same code as 6628165c) was dropped. App code identical to the integration tip.
+- Tests (run in haval-carplay-test, same app code): 1072, 14 failed = the known Windows-only CarPlayBootstrapRoot/ResidentProof/SafetyPublicationGate/SteeringWheelNativeConfigSourceContract; BootPrestartTraceTest 4/4.
+- Main checkout: test compile fails on DriveModeBadgeTest/FanDragStepTest "Unresolved reference" although the built classes contain the functions. Not resolved; try deleting app/build/kotlin.
+- The car still runs the 07:52 CarPlay build (no boot trace). Next: build v10 and install, then the owner's cold-boot test with a warning showing.
+- Rules sent to the CarPlay and bar sessions: add only own files, small commits, `git pull --rebase` before push, build/install from v10.
+
+### Update 2026-12-03 13:07: car runs v10 531112e9 (CarPlay session)
+
+Installed the main checkout's debug APK (v10 531112e9: bar + settings + GPU card frost + boot trace) at ~13:05 via
+`adb install -r -t` after the script read gear 3 / speed 0, then `cmd package compile -m speed -f`. Impulse
+started 13:05:58; CarPlay session active 13:06:02, cluster map live 13:06:05; the D3 capture shows the map with
+the frosted card. Helper mounted (CPCL_ALREADY), starts=0. Boot trace, bar and settings not checked by this session.
+
+
+### Update 2026-12-03 13:10: Grande 70 px with the side groups moved in, narrower standard gap, WARN label alternates
+
+- Grande (v2 large) is 70 px. Temperature and seat move inwards by up to 40 dp (largeSideInwardDp), taking only
+  the room the current dock leaves. With 4 apps that is the full 40; a full dock gets little or none, so the move
+  never costs a tile size or the dynamic slot. The dock computes it and publishes BottomBarState.largeSideInwardDp;
+  the side groups glide to it (250 ms). Fan and volume sit halfway between centred and against the dock
+  (fanVolumeTowardDock 0.5). Large-bar dock gap unchanged, as the owner asked.
+- The standard v2 dock gap is now 12-16 dp (22 was too wide on the car).
+- Minimalist 1.0.13: while a warning is up, the WARN label alternates 2 s "WARN" / 3 s "PRESS" + a back arrow
+  (own inline SVG, not the Flaticon art). One setTimeout chain, stopped when the warning clears and in cleanup.
+- Checks: bar unit tests pass (15 layout, 4 geometry); BottomBarRenderTest 6/6 on the emulator; Minimalist built
+  (node --check ok). In the browser, window.control('warningActive', true) showed WARN at 0 s, PRESS at 2 s,
+  WARN at 5 s, PRESS at 7.5 s; turning it off hides the label and clears the timer.
+- Gotcha: a built theme served from a folder that also holds its theme.xml and images stayed blank in a
+  plain browser; served alone it works. A preview artifact, not a theme bug.
+- Minimalist 1.0.13 still needs publishing to the bobaoapae/preview catalog (netseek cannot push there).
+
+### Update 2026-12-03 — Shizuku persistent shell (plan section 2, step 1)
+- New `utils/ShizukuPersistentShell.kt` + `utils/ShizukuPersistentShellTest.kt` (11 tests); hook in `ShizukuUtils.runCommandAndGetOutputImpl`; `PerfSwitches.shizukuShell()` (debug kill switch `debug.impulse.shizuku_shell 0`). Details in the plan doc.
+- Tests: full suite in the main checkout, 1084, 14 failed = the known Windows-only four classes. The main checkout's "Unresolved reference" test-compile error went away after deleting `app/build/kotlin`.
+- Not on the car yet. Car checks: ShizukuCmdStats rate unchanged, `shizuku_shell_*` events in cluster-diagnostics (expect 2 starts per Impulse start), shizuku_server heap flat over 2+ h, kill shizuku_server mid-run → shells respawn (events show stopped/started), and AA/CarPlay top-app detection still correct.
+- Boot trace: on the car since 13:07 (bar session installed v10 3adf87ef). Owner's cold-boot test still pending.
+
+
+### Update 2026-12-03 13:35: WARN / PRESS label in every theme (bar session)
+
+Commit f47edc0a, pushed to v10. Every theme with the red WARN label now alternates 2 s "WARN" with 3 s "PRESS" + a back-arrow icon, as Minimalist 1.0.13 does. It is one setTimeout chain, stopped when `warningActive` clears and in cleanup.
+- **v1.0 Default 1.4.53:** bundled in the APK, so `res/raw/app.html` and `assets/Default/theme.xml` changed.
+- **Legacy themes:** Basic 1.0.9, BasicLight 1.0.9 and Default 1.1.7, rebuilt from `source/noncontract/*` and copied by hand into `Themes/Basic/index.html`, `Themes/BasicLight/app_light.html` and `Themes/Default/{app,index}.html`. The noncontract `inline.js` copy to `source/app/...` always fails (stale path); that is harmless.
+- **Skipped:** SportRed/SportRedLite have no source and are SHA-pinned by `validate_sport_themes.sh`; ApexGT has no WARN label.
+
+Validation:
+- `node --check` passes on every built module.
+- In the browser, all four themes show WARN at 0.5 s, PRESS at 2.5 s and WARN at 5.5 s, and turning the warning off hides the label and clears `show-press`.
+- BasicLight never runs its inline module in a plain browser (neither the HEAD build nor the new one), so it was tested by re-importing the module. Not a regression.
+
+Not done:
+- **No new APK is on the car.** The working tree holds another session's uncommitted projector refactor (ClusterMapRenderer rename), so no APK was built from it. The car's active Minimalist is already 1.0.13 with WARN / PRESS.
+- **Catalog:** Minimalist 1.0.13 and the legacy themes still need publishing to the bobaoapae/preview catalog.
+- **Correction:** the 13:07 block above says "car runs v10 531112e9"; the bar install at 13:07 was 3adf87ef.
+
+### Update 2026-12-03 13:45: legacy themes reverted (bar session)
+
+The owner said the non-contract themes don't need WARN / PRESS. deed9688 restores Basic, BasicLight and the legacy Default (sources and `Themes/`) to their state before f47edc0a; v1.0 Default 1.4.53 keeps it. ApexGT (v1.0, 1.0.21) has no warning label at all: it never subscribes to `warningActive`, so adding one would be a new feature, not a port.
+
+### Update 2026-12-03 14:00: Telas theme list fixes + Minimalist traction styles (bar session)
+
+Commit f87cfae7, pushed to v10.
+
+Telas:
+- **Config dialog:** cards are keyed by theme, so an open config dialog no longer jumps to another theme when the downloadable catalog loads.
+- **Settings list:** an installed theme now uses its own settings list, not the catalog copy's (which could be a different version).
+- **Order:** the selected theme always leads the row.
+
+Minimalist 1.0.14:
+- **New setting:** `traction_icon_style` (Nenhum / Carro / Texto / 4x4) replaces `show_traction_icon`.
+  - Texto shows FWD, RWD or AWD while driving, and REG while only recovering energy.
+  - 4x4 shows only while both axles drive.
+  - A stored "off" maps to Nenhum.
+- **Fix:** `hide-traction-icon` was never cleared once set.
+
+Contract extension, documented in THEME_GUIDE:
+- **Tag:** optional `<optionImages>` on a combo. The dialog draws picture buttons, and animated WebP plays via ImageDecoder.
+- **Older apps:** they ignore the tag.
+- **Previews:** made by `scripts/make-traction-previews.py`, copied into `Themes/` by inline.js.
+
+Validation:
+- `assembleDebug` and the `*Theme*` unit tests pass.
+- In the dev preview, every style switches, and the labels read AWD (with 4x4 on), FWD, RWD, REG, then blank.
+- 1.0.14 is pushed to the car's theme folder.
+
+Not done:
+- **APK not installed:** the working tree still holds another session's uncommitted projector refactor, so the picture buttons and Telas fixes are not on the car.
+- **Not seen on the car:** on the current APK the setting shows as text pills.

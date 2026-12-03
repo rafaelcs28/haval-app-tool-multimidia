@@ -2,7 +2,6 @@ package br.com.redesurftank.havalshisuku.bridge
 
 import br.com.redesurftank.havalshisuku.managers.AndroidAutoNavigationTelemetry
 import br.com.redesurftank.havalshisuku.managers.AndroidAutoTelemetryKeys
-import br.com.redesurftank.havalshisuku.navigation.CarPlayHudPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -41,12 +40,12 @@ class ThemeNavigationDirectionsPolicyTest {
         assertEquals(inactive, value(AndroidAutoTelemetryKeys.DIRECTIONS, inactive, true))
     }
 
-    @Test fun hidingThemeDirectionsDoesNotChangeTheHudArbiterOrSourcePayload() {
-        val hud = CarPlayHudPolicy().apply { onAndroidAuto(directions) }
+    // The HUD now follows NavigationOwnership (v10), not CarPlayHudPolicy; hiding the theme's
+    // directions only rewrites what the theme reads, never the source payload.
+    @Test fun hidingThemeDirectionsDoesNotChangeTheSourcePayload() {
         assertEquals(inactive, value(AndroidAutoTelemetryKeys.DIRECTIONS, raw, false))
-        assertEquals(directions, hud.snapshot(1_000))
-        assertTrue(hud.snapshot(1_000).active)
-        assertEquals(raw, hud.snapshot(1_000).toJson())
+        assertTrue(directions.active)
+        assertEquals(raw, directions.toJson())
     }
 
     @Test fun unrelatedCanonicalAndLegacyKeysKeepTheirValuesAndAliasMappings() {

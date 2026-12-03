@@ -31,3 +31,7 @@
 
 # OEM Bundles contain this original Parcelable class name on the wire.
 -keep class ts.car.dcm.common.data.ConnDevice { *; }
+
+# Shizuku loads the camera feed user service by class name (streams/CameraSource.args).
+-keep class br.com.redesurftank.havalshisuku.streams.CameraFeedService { public <init>(); public *; }
+-keep class br.com.redesurftank.havalshisuku.streams.ICameraFeedService** { *; }

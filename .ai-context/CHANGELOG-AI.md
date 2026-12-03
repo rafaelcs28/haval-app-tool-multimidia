@@ -1484,3 +1484,180 @@ scenarios, OEM lock, full Mini JVM/Release/native/R8/lint/signing passed. Exact1
 APK ad32b7b5... was verified. Owner then reported manual retry also fails, exposing
 an unresolved orphaned/ambiguous-mapping path not fixed by process scoping. Release
 returned to draft; preview remains147. No vehicle mutation or OTA promotion.
+
+---
+
+# Upstream netseek v10 changelog (merged into the dashcam branch on 2026-12-03)
+
+The sections below come from `netseek/feature/new-screen-enhancements-v10` (oldest first, newest at the end). The sections above are this branch's own record (newest first).
+
+# Engineering changes — 2026-10-12
+
+- Added Starlight development study from aligned-numeral revision 10
+- Kept approved effects/menu typography; added explicit state renderer seam without changing the demo path
+- Added mock-only canonical telemetry adapter, host guards and teardown
+- Kept development pages out of contract/OTA catalogs; no native or installed-theme edits
+- Added geometry/contract/boundary/browser checks and PR-only CI
+- Obsidian is handled separately and excluded from this change
+
+Baseline has no tracked `.ai-context` directory or `.agents/skills` packages. Existing AGENTS, theme/bridge/WebView architecture and exact repository code were consulted. These handoff files establish only this task's technical record.
+
+## 2026-10-25 — Native steering preservation
+
+- Added native-selection policy and durable backup/readback adapter for both buttons.
+- Limit normal capture to custom short taps; preserve stealth and existing dispatch.
+- Added warning UI documenting nonexclusive native/custom double and long actions.
+- Added 33 focused tests and `docs/steering-native-preservation.md`; focused tests pass.
+- Android integration and on-device UI/behavior validation remain separate checks.
+
+- Isolated Android validation: 596 tests passed; unsigned debug assembly passed. No signing or deployment.
+
+## 2026-10-25 — PR #165: confirmação durável do backup
+
+- Removido o atalho por igualdade no cache do adaptador em ServiceManager.
+- A captura exige commit síncrono bem-sucedido mesmo depois de uma falha que alterou a memória.
+- FakeStore agora separa cache e disco; regressões cobrem repetição, recuperação e reinício com backup antigo/ausente nos dois botões.
+- Atualizado o contrato de fonte para rejeitar o atalho defeituoso.
+- Red/green local: 37 testes JUnit, 5 falhas antes e zero após a correção. Java 21 com source/target 11; não é compilação contra a API Java 11.
+- Build/testes Android agregados não executados: wrapper falhou ao baixar Gradle 9.3.1 com Network is unreachable. Nenhuma alteração de APK instalado, central ou workflow CI.
+## 2026-10-25 — Global cluster AC focus (local review branch)
+
+- Added bridge1.0.2 focus read/save methods over the existing global preference;
+  invalid reads fall back without writes and existing scoped preferences stay unchanged.
+- Default1.4.44, Minimalist1.0.4 and ApexGT1.0.16 restore before first rendering,
+  persist explicit selection, and preserve focus across off/unknown telemetry.
+- Late development mock rehydration is one-shot, cleaned up, and cannot replace the
+  selection after any valid AC input (including UP/DOWN).
+- Rebuilt all three themes through their existing build scripts; Default APK output
+  and separate Minimalist/ApexGT OTA packages match their generated source outputs.
+- PASS: all three npm builds, cluster-widgets npm check, ApexGT npm check,
+  generated package parity, git diff --check. Android validation coordinated separately.
+- No bootstrap, firewall, steering integration, UID, signing, migration or deployment changes.
+
+- Isolated Android validation: 570 tests passed; unsigned debug assembly passed. No signing or deployment.
+
+## 2026-10-25 — PR166 follow-up: preserve focus through HVAC snapshots
+
+- Removed the remaining Minimalist telemetry reset of focusArea on HVAC_POWER=0.
+  Power telemetry changes power state only, not the restored or explicit selection.
+- Added 36 regression scenarios to the existing 10: both saved values, initial
+  cache seeding and live subscription callbacks, numeric/string off/on power,
+  first UP/DOWN routing, and repeated off/unknown updates after explicit selection.
+- Red-before-green: the new test failed on the original code with
+  `seed power=0 must preserve temp`; all 46 scenarios pass after the fix.
+- Bumped Minimalist to 1.0.5 and regenerated its HTML/manifest via the normal build.
+- PASS: npm ci (locked dependencies), Minimalist build, aggregate npm check,
+  package byte parity, host lifecycle regression (6 Python tests; 15 inner JVM cases),
+  and git diff --check. No other theme, Android production code, bridge or CI change.
+- Android assemble/unit tasks were attempted but the Gradle wrapper download was
+  blocked by unavailable network (SocketException: Network is unreachable). No
+  Android build/unit result or new vehicle/browser validation is claimed.
+
+## 2026-11-10 - Navigation chevron distance (draft PR)
+
+On preview 16a5bef612171ed144f73e0dba7bf786e91c32ce, frameFor replaced
+Navigation's guideMeters with the AR-only arMeters (null without an override).
+Consequently the always-visible chevron used Float.MAX_VALUE and stayed upright
+near turns, while near-only chevrons disappeared. The existing both-layout test
+provided an AR override and did not exercise the controller's Navigation path.
+
+- Preserve reported guide distance for HERO/COMPACT/FAR when valid; retain explicit
+  overrides, AR interpolation and roundabout exit handling.
+- Add three regression tests without an AR override: both turn sides/always modes,
+  distance thresholds, compact/far styles, hidden/stopped/disabled/stale cases.
+- Static inspection and git diff --check only. Tests, Gradle tasks and APK builds
+  were not executed at the requester's direction. No workflow, renderer, layout,
+  bridge, theme or vehicle changes. The commit uses [skip ci] intentionally.
+- Historical source trace: introduced in 4cc5798898e0862c03e5559bce64ebf7c3a664ef
+  (2026-10-20), first merged to preview by PR162 / 2e45dfaa (2026-11-04).
+
+## 10/11/2026 — validação da correção HUD na preview
+
+- Autorizada execução da CI do PR168 sobre a árvore pública da preview.
+- Novo commit documental sem [skip ci]; implementação e regressões mantidas.
+- Resultados pendentes, sem assinatura, release, integração ou acesso ao veículo.
+
+## 2026-11-12 — HUD guidance: first source to share navigation wins (local integration/carplay-v10)
+
+- Branch = v10 c93373e9 + rafaelcs28 `port/carplay-onto-v9` (netseek PR #16) + Rafael's fixes e93ce5b5 (loader preflight recovery) and fa3df9f3 (TF_ACCEPT_FDS surface grant guard, hand-ported).
+- PR #16 routed Android Auto's HUD updates through `CarPlayExperimentalHud.onAndroidAuto`, with AA always winning. Replaced by the neutral `hud/HudGuidanceArbiter`: the first source to share guidance owns the HUD until it stops, then hands over to a source still guiding.
+- `AndroidAutoClusterController` is back to its v10 content, plus a read-only `isNavigationActive()` (the CarPlay map gate keeps its old inputs). `CarPlayHudPolicy` no longer rules on AA for the HUD. The map gate (`isAndroidAutoKnownInactive`) is unchanged.
+- Tests: new `HudGuidanceArbiterTest` (9). `CarPlayHudPolicyTest`: AA-priority cases moved to the arbiter, and map-gate cases now assert the gate. `AndroidAutoCarPlayRegressionTest` section 2 pins direct AA→HUD (source contract + arbiter).
+- Validation (Windows, JBR 21): `:app:testDebugUnitTest` 999 tests, 988 passed, 1 skipped, 11 failed. All 11 also fail on the pre-change baseline and are Windows-only: 10 CarPlay tests need `/bin/sh`, and 1 steering source-hash test is hit by the CRLF checkout (the LF blob matches the pin). Python guards `test_carplay_aa_observer_guards` 3/3 and the new preflight-recovery guard pass (with an `os.geteuid` stub and PYTHONUTF8=1).
+- Not done: APK build (NDK auto-installed; CMake/npm/Frida asset generation not run yet), and no on-car test.
+
+## 2026-11-22..24 — CarPlay the Android Auto way (local integration/carplay-v10)
+
+- d279a95e: embedded the cold-gate TsCarPlayService (md5 b61f0e4d…) that PR #16 had omitted. The bridge's service check now passes on the car.
+- da34a720: managers/NavigationOwnership. The first source to share navigation owns the HUD, app.navigation.directions and the D3 map. With AA alone the theme sequence is unchanged (NavigationOwnershipCoreTest replays old vs new).
+- 4ee7924f: CarPlayNavigationMonitor, always on, mirrors AndroidAutoNavigationMonitor. It sends guidance to the owner and publishes app.carplay.session from the OEM GET_LINK_STATUS.
+- 1f0c9930: CarPlayClusterController + CarPlayMapDemandPolicy (AA rules: setting, theme request, session, navigation, owner, 5 s debounce). Persistent demand in CarPlayCleanMapCoordinator; carPlayClusterInDash in the projector; "Mapa no cluster" in the CarPlay card (code default true).
+- cbc416d8 / fc7fe0bd: themes Default 1.4.51, Minimalist 1.0.11 and ApexGT 1.0.20. They request the CarPlay map and treat carPlayClusterInDash like aaClusterInDash. The shared tbtCard hides the glyph for text-only guidance and draws slight/sharp/keep/off-ramp turns at the HUD angles.
+- Validation: :app:testDebugUnitTest 1014 tests, all pass except the same 11 Windows-only failures. ApexGT npm run check passes. On the car: install + AOT, cold boot healthy, MOUNT_EARLY all 11/12. AA navigation on 11-24 06:35–06:48 went through NavigationOwnership (navigation_owner AA→NONE). Minimalist 1.0.11 had no console errors and no watchdog reloads.
+- Not verified: the CarPlay map and HUD text with a real iPhone route (the test iPhone has no SIM, so it can't navigate over wireless CarPlay), and whether the AA map was on D3 on 11-24 (no durable trace).
+
+## 2026-11-24/25 — Theme-agnostic turn-by-turn card (local feature/tbt-host-card)
+
+- Design note `docs/architecture/tbt-host-card.md`, agreed with the owner. Injecting the shared JS card was chosen over a native layer.
+- Finding: only ApexGT really blurs behind the card today. Parcel's minifier keeps only `-webkit-backdrop-filter` in Default/Minimalist, and Chromium ignores it. Desktop proxy (`cluster-widgets/dev/bench-tbt-glass.mjs`): blur ≈ 4–6× the compositor CPU of a tinted card.
+- Host card on themes declaring `<TurnByTurn owner="host"/>`, with bridge 1.0.3 `getTurnByTurnHost()`. Telas "Card de navegação no cluster": position presets/custom, 70–130 %, styles glass/solid/theme/glass_blur, fill opacity, 15 s sample. Old themes keep their own card.
+- Themes: Default 1.4.52, Minimalist 1.0.12, ApexGT 1.0.21. "Exibir Card de Navegação" retired (owner).
+- Validation: `:app:testDebugUnitTest` 1029 tests, only the 11 known Windows-only failures; cluster-widgets and ApexGT `npm run check` pass; three theme builds; headless-Chrome check of the injected card on the built packages. No car test.
+
+## 2026-11-30 — CarPlay cluster helper stage 2 (local, not mounted in CarPlay)
+
+- Helper announces the alternate display and altScreen, and observes its stream; loader shim instead of an
+  APK patch; manual mount script with rollback. Off-process tests on the car: 0 failures. No Impulse build
+  change, no Gradle run (native and docs only).
+## 2026-11-25 — Backlog de configurações nav/AA/CarPlay/A-C (só documentação)
+
+- Criado `docs/handoff/BACKLOG-CONFIG-NAV-AA-CARPLAY-AC-2026-11-25.md` com as 4 notas do owner e os locais de código.
+- Nenhum código, build ou teste alterado/executado.
+
+## 2026-11-27 — Itens 1, 4a, 4b do backlog de configurações
+
+- Removido "Mover navegação para o cluster ao iniciar"; auto-start nunca move AA/CarPlay para o D3.
+- Removido toggle "A/C pelo Haval H6 3D"; pedido do viewer pela API é o opt-in.
+- Nova opção HIDE_HVAC_SCREEN (holder do HvacPanelSuppressor); resume do ServiceManager respeita isHeld().
+- Validação: assembleDebug ok; 814 testes, 1 falha pré-existente (hash LF vs checkout CRLF). Sem teste no carro.
+
+## 2026-11-30 — Toggle único de navegação no cluster
+
+- Mapa AA no D3 e curva a curva seguem CLUSTER_SHOW_NAVIGATION; linha movida para o card "Exibição do cluster".
+- Parte CarPlay em branch separada. v10: 817 testes, 1 falha pré-existente (CRLF). Sem teste no carro.
+
+## 2026-12-01 — Barra v2 Grande e timeout de popups
+
+- Opção de tamanho da barra v2 (60/90 px) com overscan derivado; popups fecham após 5 s sem toque.
+- Validação: assembleDebug ok; 825 testes, 1 falha pré-existente (CRLF); 5 testes no emulador com renders. Sem carro.
+
+## 2026-12-02 — Bottom bar Grande 80 px, normal gap 12 dp, "Configurações" shortcut
+
+- Grande is now 80 px; the large metrics scale by height from the 90 px design, with fonts rounded to whole sp.
+- Normal v2 dock gap 10 -> 12 dp. The apps popup's "Ajustes" is renamed "Configurações", with the GWM logo.
+- Validation: bar unit suites pass; assembleDebug passes; BottomBarRenderTest 6/6 on the emulator. Not tested on the car.
+
+## 2026-12-03 — Bottom bar: Grande 75 px, adaptive gap, swipe down closes, bigger icons
+
+- Grande 75 px; standard dock gap 12-22 dp depending on room; app glyphs +4 dp; swipe DOWN on a tile closes the app.
+- Validation: bar unit tests pass, assembleDebug passes, installed on the car (07:39). Gestures not yet tried by hand.
+
+## 2026-12-03 — Bottom bar Grande 70 px with side groups moved in; Minimalist 1.0.13 WARN/PRESS label
+
+- Grande 70 px; temp/seat move inwards by up to 40 dp when the dock leaves room; fan/volume nearer the dock.
+- Standard dock gap 12-16 dp. Minimalist WARN label alternates 2 s WARN / 3 s PRESS + back arrow.
+- Validation: bar unit tests, emulator renders, the theme label timing checked in a browser.
+
+## 2026-12-03 — WARN / PRESS label in Default and legacy themes
+
+- Ported the Minimalist 1.0.13 WARN/PRESS alternation to v1.0 Default (1.4.53) and the legacy Basic (1.0.9), BasicLight (1.0.9) and Default (1.1.7) themes.
+- Validation: `npm run build` for each theme, `node --check` on each built module, browser timing check in all four (WARN at 0.5 s, PRESS at 2.5 s, WARN at 5.5 s, off clears it).
+- No APK build or install: another session's uncommitted changes are in the working tree.
+
+- 2026-12-03 13:45: reverted the legacy non-contract theme changes (deed9688), as the owner asked; only v1.0 Default and Minimalist carry WARN / PRESS.
+
+## 2026-12-03 — Telas theme list + Minimalist traction styles
+
+- Telas: theme cards keyed by theme (config dialog no longer switches theme when the catalog loads); installed themes keep their own settings; selected theme first.
+- Minimalist 1.0.14: traction_icon_style Nenhum/Carro/Texto/4x4 with animated picture buttons (new optional theme.xml `<optionImages>`).
+- Validation: assembleDebug, `*Theme*` unit tests, dev-preview style/label checks. APK not installed (another session's uncommitted work in the tree).

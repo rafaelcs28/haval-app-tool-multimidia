@@ -475,11 +475,20 @@ object HudOverlayModel {
     const val ARC_WIDE_CY = 121f
     const val ARC_WIDE_R_OUT = 81f
     const val ARC_WIDE_ON_KMH = 100.0
-    const val ARC_WIDE_OFF_KMH = 95.0
+    // 2026-11-24 (owner: at 101 on the HUD the arcs were still the two-digit ones): the speed the
+    // HUD shows, not the car's, so off just under 100 too; 95 kept them wide on a "97".
+    const val ARC_WIDE_OFF_KMH = 99.5
 
-    /** Wide arcs for [speedKmh], given whether they were wide ([wasWide]): with hysteresis. */
-    fun wideArcs(speedKmh: Double, wasWide: Boolean): Boolean =
-        if (wasWide) speedKmh >= ARC_WIDE_OFF_KMH else speedKmh >= ARC_WIDE_ON_KMH
+    /** Wide arcs for [shownKmh] (the HUD's number, see [shownSpeedKmh]), given whether they were wide ([wasWide]): with hysteresis. */
+    fun wideArcs(shownKmh: Double, wasWide: Boolean): Boolean =
+        if (wasWide) shownKmh >= ARC_WIDE_OFF_KMH else shownKmh >= ARC_WIDE_ON_KMH
+
+    /**
+     * The speed the car's own HUD and cluster show for [vehicleKmh] (car.basic.vehicle_speed):
+     * about 7 % more, the original cluster's formula (InstrumentProjector2.getAdjustedSpeed).
+     * At a real 94 km/h the HUD already shows 100.
+     */
+    fun shownSpeedKmh(vehicleKmh: Double): Double = vehicleKmh * 1.07 - vehicleKmh / 180 * 0.02
 
     /**
      * Both arcs a little wider than tall (owner on the car, 2026-10-26: "um pouquinho mais largo,
@@ -580,8 +589,17 @@ object HudOverlayModel {
     /** Soft turn: the length of its diagonal, and the highest row its end may reach. */
     const val CHEVRON_SOFT_LEN = 61f
     const val CHEVRON_SOFT_TOP_Y = 50f
-    /** "Sempre": the still chevron points straight up from this far, leaning to the diagonal by [CHEVRON_SHOW_M]. */
-    const val CHEVRON_ALWAYS_UP_M = 130f
+    /**
+     * "Sempre": the still chevron points straight up from this far, leaning to the diagonal by
+     * [CHEVRON_SHOW_M]. 170 (owner, 2026-11-24; was 130): 30 m took ~3 s at 36 km/h, a jump.
+     */
+    const val CHEVRON_ALWAYS_UP_M = 170f
+    /**
+     * The lead chevron glides to each new place with this time constant (ms) instead of jumping
+     * on every frame (~1 s apart); after this long without chevrons it starts where it is.
+     */
+    const val CHEVRON_EASE_MS = 300f
+    const val CHEVRON_EASE_RESET_MS = 1_500L
     /** On a roundabout's ring: only this far round it (never while entering, owner 2026-10-23). */
     const val RB_CHEVRON_MIN_PROGRESS = 0.3f
 
@@ -608,10 +626,11 @@ object HudOverlayModel {
     }
 
     /** "Sempre": how far ahead the road's bend is read, and the most the arrow turns for it. */
-    // 100 m (owner, 2026-10-27: it stayed upright where the map already showed the road
-    // bending; 60 m only caught the nearest part). The still arrow leans to the turn from there.
-    const val CHEVRON_ROAD_AHEAD_M = 100f
-    const val CHEVRON_ROAD_MAX_DEG = 15f
+    // 40 m (owner, 2026-10-28: at 100 m it pointed to the next curve while still in this one;
+    // on that drive's track, 100 m leaned against the curve being driven 67 times, 40 m 32).
+    // Up to 30 degrees (owner, 2026-10-28: a little more on soft curves; it was 15).
+    const val CHEVRON_ROAD_AHEAD_M = 40f
+    const val CHEVRON_ROAD_MAX_DEG = 30f
     /**
      * ...turning this share of the bend: only the road's trend (owner, 2026-10-27: a quarter of
      * the 2x it had, which followed the curves fully).
@@ -628,6 +647,34 @@ object HudOverlayModel {
         val start = routeHeading(route, 0f, 15f) ?: return null
         val ahead = routeHeading(route, CHEVRON_ROAD_AHEAD_M - 15f, CHEVRON_ROAD_AHEAD_M + 15f) ?: return null
         return (angleDiff(ahead, start) * CHEVRON_ROAD_GAIN).coerceIn(-CHEVRON_ROAD_MAX_DEG, CHEVRON_ROAD_MAX_DEG)
+    }
+
+    /** A bend at least this much the other way before the turn is shown first (see [counterBendBefore]). */
+    const val CHEVRON_COUNTER_MIN_DEG = 25f
+    /**
+     * ...not counting the last metres before the turn (the junction's own shape). Small: at
+     * Fernando Couto the left bend is the ~17 m right before the turn.
+     */
+    const val CHEVRON_COUNTER_END_M = 4f
+
+    /**
+     * Before a turn to [side] [toM] metres along the matched [route]: the most the route bends
+     * the other way on the way there (degrees, + right), when at least [CHEVRON_COUNTER_MIN_DEG];
+     * else null. Owner, 2026-11-24, R. Fernando Couto to Av. Rui Barbosa: AA only said "right",
+     * but the road first bends 65 degrees left (Praça Emilio Abunahman), and the arrow pointed
+     * right all through it.
+     */
+    fun counterBendBefore(route: FloatArray, side: Int, toM: Float): Float? {
+        val start = routeHeading(route, 0f, 10f) ?: return null
+        var worst = 0f
+        var s = 5f
+        while (s + 10f <= toM - CHEVRON_COUNTER_END_M) {
+            val h = routeHeading(route, s, s + 10f) ?: break
+            val d = angleDiff(h, start)
+            if (d * side < worst * side) worst = d
+            s += 5f
+        }
+        return worst.takeIf { it * side <= -CHEVRON_COUNTER_MIN_DEG }
     }
 
     /** How far either side of the maneuver the route's heading is read for its turn angle. */
@@ -781,7 +828,7 @@ object HudOverlayModel {
         return right
     }
     const val CHEVRON_HALF_H = 7f
-    /** The map/arrow's destination flag shows from this far (owner, 2026-10-25). */
+    /** The map/arrow's finish line (the flag before 2026-11-24) shows from this far (owner, 2026-10-25). */
     const val DEST_FLAG_SHOW_M = 150f
     /** Margin each chevron clears in the text under it, so it reads as on top. */
     const val CHEVRON_CUT_MARGIN = 1.5f
@@ -832,6 +879,17 @@ object HudOverlayModel {
         }
         if (kotlin.math.abs(heading) < CHEVRON_MIN_DEG) return followRoad
         val side = if (heading > 0f) 1 else -1
+        // The road bends the other way first (owner, 2026-11-24): "Sempre" leans with that bend
+        // and the turn's arrows wait until it is behind the car.
+        if (!tbt.dynamicRoundabout && meters <= CHEVRON_ALWAYS_UP_M) {
+            tbt.route?.takeIf { tbt.routeMatched }?.let { counterBendBefore(it, side, meters) }?.let { counter ->
+                return if (!always) null
+                else Chevrons(
+                    if (counter > 0f) 1 else -1, 0f, animate = false, sharp = false, lean = 0f,
+                    roadDeg = (counter * CHEVRON_ROAD_GAIN).coerceIn(-CHEVRON_ROAD_MAX_DEG, CHEVRON_ROAD_MAX_DEG)
+                )
+            }
+        }
         val sharp = kotlin.math.abs(heading) >= CHEVRON_SHARP_DEG
         val animate = meters <= CHEVRON_ANIM_M && !notOurs
         val intensity = if (animate) (1f - meters / CHEVRON_ANIM_M).coerceIn(0f, 1f) else 0f
@@ -885,6 +943,9 @@ object HudOverlayModel {
         val routeClear: Boolean = false,
         /** AR map: screen row of its horizon. */
         val mapHorizon: Float = HudArArrow.MAP_HORIZON_Y,
+        /** AR map: the owner's tilt and zoom ([HudArArrow.MapLens]). */
+        val mapTilt: Float = 1f,
+        val mapZoom: Float = 1f,
         /** AR map on but its area not loaded yet: a note in place of the arrow (owner: no arrows). */
         val mapPending: Boolean = false,
         /** ...and how much of it is loaded (0..1), for the bar under the note. */
@@ -1261,6 +1322,12 @@ object HudOverlayModel {
         val mapStreets: Boolean = false,
         /** AR map: the grey streets as their edge lines only, instead of filled (owner option). */
         val mapEdges: Boolean = false,
+        /**
+         * AR map (owner, 2026-10-28, Estilo tab): tilt (more = seen more from above) and zoom
+         * (less = the map further away, more of it); 1 = the original view.
+         */
+        val mapTilt: Float = 1f,
+        val mapZoom: Float = 1f,
         /** The HUD's text face (owner, 2026-10-24: Leve by default; thin was too thin). */
         val font: Font = Font.LIGHT,
         /** Maneuver icons: our bold arrows, or Google's (Material Symbols) as in Google Maps. */
@@ -1315,10 +1382,10 @@ object HudOverlayModel {
             )
             // The old Navegação layout with its defaults.
             BASIC -> Config(layout = Layout.NAVIGATION, gauges = Gauges.BARS)
-            // The least on the glass: the turn only from 300 m, no trip line, no indicators, all blue.
+            // The least on the glass: the turn only from 300 m, no indicators, all blue (the trip
+            // line comes with navigation since 2026-10-28, owner: no switch for it any more).
             DISCREET -> Config(
                 layout = Layout.NAVIGATION,
-                trip = false,
                 gauges = Gauges.NONE,
                 showTurnFromM = 300,
                 iconStyle = IconStyle.GOOGLE,
@@ -1492,6 +1559,8 @@ object HudOverlayModel {
                         arProgress = arProgress,
                         // The map's horizon at the top of the HUD (owner: the default, no switch).
                         mapHorizon = HudArArrow.MAP_HORIZON_TOP_Y,
+                        mapTilt = config.mapTilt,
+                        mapZoom = config.mapZoom,
                         mapPending = config.mapStreets && mapPending && streets.isEmpty() && !tbt.dynamicRoundabout,
                         mapProgress = mapProgress,
                         onRoundabout = onRoundabout && tbt.exitNumber != null,

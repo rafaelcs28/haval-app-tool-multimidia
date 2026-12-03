@@ -24,7 +24,6 @@ public final class CarPlaySecondarySurfaceConsumer extends TextureView
 
     public interface Listener {
         void onReady(long generation, int width, int height);
-        void onFramePresented(long generation, long frameCount);
         void onFailure(Failure failure);
         void onStopped();
     }
@@ -43,12 +42,6 @@ public final class CarPlaySecondarySurfaceConsumer extends TextureView
     private boolean closed;
     private boolean finished;
     private boolean ownsSlot;
-    // diag4: the classified, bounded cause of the last GRANT_FAILED, read by the host for the failure log.
-    private volatile String grantFailureCause;
-    private long presentedFrames;
-
-    /** diag4: bounded category of the last grant failure (null if none); never a free message. */
-    public String grantFailureCause() { return grantFailureCause; }
 
     private static final class Connection {
         final IBinder endpoint;
@@ -171,7 +164,17 @@ public final class CarPlaySecondarySurfaceConsumer extends TextureView
                     }
                 });
             } catch (RemoteException | RuntimeException | LinkageError failure) {
-                grantFailureCause = CarPlayGrantFailureCause.describe(failure); // diag4: never throws
+                // The endpoint's own rejection (reply.readException) was discarded: car 11-27
+                // 20:50 got GRANT_FAILED with no reason anywhere. Keep class + message durable.
+                java.util.Map<String, Object> details = new java.util.LinkedHashMap<>();
+                details.put("error", failure.getClass().getSimpleName());
+                String message = String.valueOf(failure.getMessage());
+                details.put("message", message.length() > 160 ? message.substring(0, 160) : message);
+                details.put("generation", active.generation);
+                details.put("width", width);
+                details.put("height", height);
+                br.com.redesurftank.havalshisuku.diagnostics.ClusterPersistentEventLogger.log(
+                    "carplay_clean_map_grant_error", details);
                 main.post(() -> { notifyFailure(Failure.GRANT_FAILED); close(); });
             }
         });
@@ -203,13 +206,6 @@ public final class CarPlaySecondarySurfaceConsumer extends TextureView
 
     @Override
     public void onSurfaceTextureUpdated(SurfaceTexture texture) {
-        requireMain();
-        if (closed || lease == null || lease.texture != texture || listener == null) { return; }
-        presentedFrames++;
-        if (presentedFrames == 1 || (presentedFrames & (presentedFrames - 1)) == 0) {
-            try { listener.onFramePresented(lease.connection.generation, presentedFrames); }
-            catch (RuntimeException failure) { close(); }
-        }
     }
 
     @Override

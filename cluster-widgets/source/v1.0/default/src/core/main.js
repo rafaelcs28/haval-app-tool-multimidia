@@ -16,6 +16,7 @@ import { bridge } from '../../../shared/bridge/ThemeBridgeAdapter.js';
 import { bootstrapThemeFromManifest, themeEngine } from '../../../shared/runtime/clusterRuntime.js';
 import { KEYS, getLabel, translateFriendlyValue, FRIENDLY_KEY_TO_CAN_KEY } from '../../../shared/car/carConstants.js';
 import { parseNavigationDirections, parseRadarAlert } from '../../../shared/tbt/tbtCard.js';
+import { hostOwnsTurnByTurn } from '../../../shared/tbt/tbtOwner.js';
 import { createGraphTelemetryHandler, getAdjustedSpeed } from '../../../shared/car/carDerivations.js';
 import { initSimulationHarness } from '../../../shared/runtime/testing-utils.js';
 import { applyAccent, applyIconColor, DEFAULT_ACCENT, DEFAULT_ICON_COLOR } from './accent.js';
@@ -43,6 +44,7 @@ function isProjectionMapDisplayActive() {
     return get('projectionMirrorInDash') === true ||
         get('carPlayInDash') === true ||
         get('aaClusterInDash') === true ||
+        get('carPlayClusterInDash') === true ||
         get('projectionPreparingD3') === true;
 }
 
@@ -480,6 +482,7 @@ subscribe('appInDash', render);
 subscribe('carPlayInDash', render);
 subscribe('projectionMirrorInDash', render);
 subscribe('aaClusterInDash', render);
+subscribe('carPlayClusterInDash', render);
 subscribe('projectionPreparingD3', render);
 subscribe('projectionCardOverlayAllowed', render);
 render();
@@ -724,8 +727,6 @@ async function initDecentralizedBridge() {
     bridge.bindThemeSetting('gaugeStyle', 'Esportivo', setState);
     bridge.bindThemeSetting('barImages', true, setState);
     bridge.bindThemeSetting('navigationDisplayMode', 'Mapa', setState);
-    // The turn-by-turn card (owner, 2026-10-25); the app has its own switch for every theme too.
-    bridge.bindThemeSetting('showNavigationCard', true, setState);
     bridge.bindThemeSetting('appDisplayMode', 'Normal', setState);
     bridge.bindThemeSetting('display', 'Normal', setState);
     bridge.bindThemeSetting('accentColor', DEFAULT_ACCENT, setState);
@@ -810,6 +811,7 @@ async function initDecentralizedBridge() {
         "app.navigation.directions",
         "app.navigation.radar",
         "app.androidauto.session",
+        "app.carplay.session",
 
         "app.media.state",
         "app.media.title",
@@ -837,10 +839,19 @@ async function initDecentralizedBridge() {
         "projectionCardOverlayAllowed"
     ];
 
+    // Impulse draws the turn-by-turn card when it can (theme.xml <TurnByTurn owner="host"/>,
+    // bridge 1.0.3): this theme then has no card, so it neither needs nor seeds these keys.
+    const hostTurnByTurn = hostOwnsTurnByTurn(window.Android);
+    const themeKeys = hostTurnByTurn
+        ? keysToSubscribe.filter(k => k !== KEYS.APP_NAVIGATION_DIRECTIONS && k !== KEYS.APP_NAVIGATION_RADAR)
+        : keysToSubscribe;
+
     // Seed turn-by-turn from the live cache so a route already running shows on
     // first paint rather than waiting for the next update.
-    setState('navigationDirections', parseNavigationDirections(bridge.getCarData(KEYS.APP_NAVIGATION_DIRECTIONS)));
-    setState('radarAlert', parseRadarAlert(bridge.getCarData(KEYS.APP_NAVIGATION_RADAR)));
+    if (!hostTurnByTurn) {
+        setState('navigationDirections', parseNavigationDirections(bridge.getCarData(KEYS.APP_NAVIGATION_DIRECTIONS)));
+        setState('radarAlert', parseRadarAlert(bridge.getCarData(KEYS.APP_NAVIGATION_RADAR)));
+    }
 
     // Ask the host for the Android Auto cluster map while a session is up. The host
     // answers with control('aaClusterInDash', ...) once the map surface is attached.
@@ -855,7 +866,19 @@ async function initDecentralizedBridge() {
     }
     handleAndroidAutoSession(bridge.getCarData(KEYS.APP_ANDROID_AUTO_SESSION));
 
-    bridge.subscribe(keysToSubscribe, (key, value) => {
+    // Same request for CarPlay: the host answers with control('carPlayClusterInDash', ...).
+    let lastCarPlaySession = null;
+    function handleCarPlaySession(value) {
+        const normalized = String(value || '').trim().toLowerCase();
+        if (normalized === lastCarPlaySession) return;
+        lastCarPlaySession = normalized;
+        if (window.Android && typeof window.Android.setCarPlayClusterMapEnabled === 'function') {
+            window.Android.setCarPlayClusterMapEnabled(normalized === 'active');
+        }
+    }
+    handleCarPlaySession(bridge.getCarData(KEYS.APP_CARPLAY_SESSION));
+
+    bridge.subscribe(themeKeys, (key, value) => {
         if (handleGraphTelemetry(key, value)) return;
 
         let val = value;
@@ -872,6 +895,9 @@ async function initDecentralizedBridge() {
                 break;
             case "app.androidauto.session":
                 handleAndroidAutoSession(value);
+                break;
+            case "app.carplay.session":
+                handleCarPlaySession(value);
                 break;
             case "car.basic.total_odometer":
                 setState('odometer', val);
@@ -1099,6 +1125,7 @@ window.__havalProjectionDebug = function () {
         carPlayInDash: get('carPlayInDash'),
         projectionMirrorInDash: get('projectionMirrorInDash'),
         aaClusterInDash: get('aaClusterInDash'),
+        carPlayClusterInDash: get('carPlayClusterInDash'),
         projectionPreparingD3: get('projectionPreparingD3'),
         cardId: get('cardId'),
         screen: get('screen'),

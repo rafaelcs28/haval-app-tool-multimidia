@@ -132,7 +132,7 @@ The metadata file tells the launcher how to identify and validate your theme:
 </theme>
 ```
 
-* **`<minBridgeVersion>`**: Required. Specifies the minimum Android JavaScript Bridge API version required (`1.0.0` for the baseline standardized bridge, `1.0.1` for per-wheel pressure telemetry and accumulated-trip reset, `1.0.2` for global AC focus, `0.1.0` for the legacy bridge).
+* **`<minBridgeVersion>`**: Required. Specifies the minimum Android JavaScript Bridge API version required (`1.0.0` for the baseline standardized bridge, `1.0.1` for per-wheel pressure telemetry and accumulated-trip reset, `1.0.2` for global AC focus, `1.0.3` for the host turn-by-turn card, `0.1.0` for the legacy bridge). Prefer feature detection over raising it for optional methods.
 * **`<contractVersion>`**: Required. Specifies the telemetry schema and layout contract (`v1.0`).
 
 ### 2. User Settings (`<configurations>`)
@@ -162,6 +162,7 @@ under the `stateVariable` name.
 | `<default>` | Always a string. For `color`, must be `#RRGGBB`. |
 | `<stateVariable>` | The name your JS reads. Scoped per theme internally, so two themes may reuse a name safely. |
 | `<group>` | **Optional.** Tab this setting appears under. |
+| `<optionImages>` | **Optional, `combo` only.** Comma-separated file names, one per option in `<options>` order. |
 
 **Groups / tabs.** `<group>` only organises the dialog — it carries no runtime meaning and
 never reaches your JavaScript.
@@ -173,8 +174,22 @@ never reaches your JavaScript.
   before groups existed look exactly as they always did.
 * Names are matched verbatim: `Cores` and `cores` would become two separate tabs.
 
-Both `<group>` and the `color` type are additive extensions of the `v1.0` contract; older
-app builds ignore them and fall back to the declared `<default>`.
+**Picture buttons.** With `<optionImages>`, the dialog draws a combo as picture buttons: the
+image above the option label.
+
+* **Files:** they sit in the theme folder next to `theme.xml`. The package is flat, so no
+  sub-folders.
+* **Formats:** PNG, WebP and GIF. Animated WebP/GIF play in a loop. Keep them small; Minimalist's
+  traction previews are 240x96 and under 20 KB each.
+* **Fallback:** if the counts differ or any file is missing, the dialog keeps the text pills.
+* **Values:** the stored value is still the option text, so your JavaScript is unchanged.
+
+Minimalist's `traction_icon_style` is the reference. Its previews come from
+`source/v1.0/minimalist/scripts/make-traction-previews.py`.
+
+`<group>`, `<optionImages>` and the `color` type are additive extensions of the `v1.0`
+contract. Older app builds ignore them: they show plain pills, or fall back to the declared
+`<default>`.
 
 ---
 
@@ -254,7 +269,7 @@ System overview: [`docs/architecture/themes-contract-v1.md`](../../docs/architec
 
 ## Architectural Separation: Bridge Version vs. Contract Version
 
-* **Bridge Version (`minBridgeVersion` / `CURRENT_BRIDGE_VERSION = "1.0.2"`)**:
+* **Bridge Version (`minBridgeVersion` / `CURRENT_BRIDGE_VERSION = "1.0.3"`)**:
   - Defines the **native Java/Kotlin API capabilities** exposed to WebView JS via `window.Android`.
   - Controls whether methods like `window.Android.subscribe()`, `setClusterBackground()`, or `launchApp()` exist.
   - Backward compatibility is maintained dynamically via JS polyfills in `CompatTranslationLayer.kt`.
@@ -268,7 +283,7 @@ System overview: [`docs/architecture/themes-contract-v1.md`](../../docs/architec
 
 Theme interactions occur via the global `window.Android` namespace and standard reactive hooks.
 
-### Complete Bridge Function Reference (`v1.0` / host `1.0.2`)
+### Complete Bridge Function Reference (`v1.0` / host `1.0.3`)
 
 | Category | Function | Direction | Description |
 | :--- | :--- | :--- | :--- |
@@ -284,9 +299,11 @@ Theme interactions occur via the global `window.Android` namespace and standard 
 | **Native masks** | `setNativeMasksConfig(jsonConfig)` | JS → Host | Advanced JSON override for native mask geometry/state. |
 | **Wallpaper** | `setClusterBackground(type, val)` | JS → Host | Sets Display-1 cluster background (`THEME`, `PRESET`, `IMAGE_URL`, `FILE`, `COLOR`). |
 | **Android Auto CLUSTER** | `setAaClusterMapEnabled(enabled)` | JS → Host | Additive. Shows/hides the phone CLUSTER map Surface on D3. MAIN AA stays on D0. Missing on older hosts — call only if `typeof window.Android.setAaClusterMapEnabled === 'function'`. |
+| **CarPlay CLUSTER** | `setCarPlayClusterMapEnabled(enabled)` | JS → Host | Additive, the CarPlay twin of the row above. Shows/hides the CarPlay map on D3; CarPlay's main screen stays on D0. Missing on older hosts — call only if `typeof window.Android.setCarPlayClusterMapEnabled === 'function'`. |
 | **Wallpaper** | `setThemeBackground(relativePath)` | JS → Host | Registers theme package wallpaper asset (e.g. `car-bg.png`). |
 | **Preferences** | `savePreference(key, val)` | JS → Host | Persists theme-scoped user configuration. |
 | **Preferences** | `getPreference(key, defaultVal): String` | JS → Host | Reads theme-scoped user configuration. |
+| **Turn-by-turn** | `getTurnByTurnHost(): String` | JS → Host | Additive (1.0.3). `{"v":1,"owner":"host"\|"theme"\|"none","enabled":bool}` for this page. See [Turn-by-turn card drawn by the host](#turn-by-turn-card-drawn-by-the-host-103). Missing on older hosts. |
 | **AC focus** | `getClusterAcFocus(): String` | JS → Host | Reads the global fan/temperature selection (`fan` or `temp`), independently of the active theme. |
 | **AC focus** | `saveClusterAcFocus(focus): Boolean` | JS → Host | Accepts exactly `fan`/`temp`; persists selection only, never writes HVAC settings. |
 | **Preferences** | `saveSetting(key, val)` | JS → Host | Saves cluster display setting. |
@@ -300,9 +317,9 @@ card and defaults to enabled. When disabled, reads/subscriptions/pushes of
 available to HUD and radar. Switching visibility re-publishes the current directions,
 and theme delivery deduplicates the effective visible value so a hide/show change is
 not lost when the raw JSON stays identical. Other telemetry and old theme methods keep
-their existing behavior. Default and Minimalist also expose a scoped
-`show_navigation_card` option (`showNavigationCard` state), default true, which hides
-only their navigation card and retains their independent radar alerts.
+their existing behavior. Since bridge 1.0.3 this single switch (Telas, "Exibição do
+cluster") also gates the Android Auto and CarPlay maps on the cluster; Default and Minimalist
+no longer have their own `show_navigation_card` option.
 
 Additive Android Auto CLUSTER telemetry (v1.0, no contract bump):
 
@@ -311,6 +328,13 @@ Additive Android Auto CLUSTER telemetry (v1.0, no contract bump):
 - `app.navigation.directions` — JSON; keep `street` / `distance` / `turn`. Additive `remaining_s` (seconds) and `remaining_m` (metres). Additive `lanes`: one array per lane, left to right, of `{"s":shape,"h":bool}` arrows (`s` = Google `LaneDirection.Shape` 0–9, `h` = arrow the route uses); `[]` or missing means no lane guidance. The shared card renders it with `shared/tbt/tbtLanes.js`. Additive `exit_number` (roundabout exit to take, 1–20), `turn_angle` (degrees travelled around the ring from the entry, 1–360, 180 = straight across) and `roundabout_cw` (`true` clockwise / left-hand traffic, `false` counter-clockwise): `null` or missing unless `turn` is a `ROUNDABOUT*` token. The shared card draws the roundabout with its real exit via `roundaboutSvg` (`shared/tbt/tbtTurnIcons.js`), dim stubs for the exits passed first (count from `exit_number`, positions spread evenly) and the number in the ring; without `turn_angle` it keeps the static icon. Meaning per Google's AA protocol, a confirmar on the car. Inactive = `{"active":false}`.
 - `aaClusterInDash` — `control()` flag for the D3 CLUSTER Surface. Treat like `projectionMirrorInDash` for masks. Do not rewrite persisted `display`.
 - On disconnect (`session=stopped`) the host tears the Surface down. Call `setAaClusterMapEnabled(true)` again when the next session is `active`. Check the method exists before calling.
+
+Additive CarPlay CLUSTER telemetry (v1.0, no contract bump), the same flow as Android Auto:
+
+- `app.carplay.session` — `stopped` \| `active` from the OEM CarPlay link status. Call `setCarPlayClusterMapEnabled(session === 'active')`, deduplicated like the AA request.
+- `carPlayClusterInDash` — `control()` flag while the CarPlay map draws on D3. Treat exactly like `aaClusterInDash` (masks, layout, projection-active styling). Not the same as `carPlayInDash` (the whole CarPlay activity on D3).
+- CarPlay guidance arrives in the same `app.navigation.directions` key, text-only for now: `street` + `distance`, `turn` = `""`, no `turn_id` / `distance_m` / `lanes`. Do not draw an arrow for that shape; the shared `tbtCard` hides its maneuver glyph.
+- Only one projection guides at a time: the first to share navigation owns the HUD, the directions key and the D3 map until it stops.
 
 ### Trip A and Trip B telemetry
 
@@ -577,6 +601,44 @@ Add a key handler block inside the steering wheel listener in `main.js`:
 The routing engine automatically maps focus transitions, carousel scroll positions, keyboard selection triggers, and subscription states cleanly.
 
 
+
+### Turn-by-turn card drawn by the host (`1.0.3`)
+
+Impulse can draw the turn-by-turn card itself, the same shared card
+(`source/v1.0/shared/tbt/`), on any theme that opts in. The driver then moves, resizes and
+restyles it from Telas ("Card de navegação no cluster"). System design and measurements:
+[`docs/architecture/tbt-host-card.md`](../../docs/architecture/tbt-host-card.md).
+
+```xml
+<!-- theme.xml: attributes only (the manifest parser matches tag names globally). -->
+<TurnByTurn owner="host" x="960" y="80" scale="100"/>
+```
+
+| Attribute | Meaning |
+|---|---|
+| `owner` | `host`: Impulse injects its card. `theme`: the theme draws its own. `none`: no card. Missing element, or a missing/unknown value, means `theme`, so every older theme is unchanged. |
+| `x`, `y`, `scale` | Optional default placement for the host card ("Padrão do tema" in Telas): card centre x, card top y (1920×720) and size in percent. |
+
+A theme that declares `host` must keep working on older hosts. Mount your own card only when
+the host does not draw it:
+
+```javascript
+import { hostOwnsTurnByTurn } from '../../../shared/tbt/tbtOwner.js';
+
+if (!hostOwnsTurnByTurn(window.Android)) {
+    // Older host (no getTurnByTurnHost) or browser preview: mount createTbtCard() as before.
+}
+```
+
+When the host owns the card, also skip subscribing to `app.navigation.directions` and
+`app.navigation.radar` unless the theme uses them for something else.
+
+The host card lives in your page: a `#impulse-tbt-host` container at the end of `<body>`
+(`position: fixed`, above every theme layer: `z-index: 2147483000`) holding the shared card's DOM. It hides with the page
+(`html.cluster-disabled`). Telas styles (`style-glass`, `style-solid`, `style-glass_blur`) are
+scoped under the container id and beat theme CSS. The `style-theme` choice ("Do tema") adds no
+surface rules, so your own rules on `.dashboard-tbt-strip::before` / `.dashboard-tbt-lanes`
+apply. Never call `window.__impulseTbt`; it belongs to the host.
 
 ### Global AC focus (`1.0.2`)
 

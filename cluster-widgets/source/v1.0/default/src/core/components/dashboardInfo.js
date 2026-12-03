@@ -2,6 +2,7 @@ import { getState, setState, subscribe } from '../state.js';
 import { div, span, img } from '../../../../shared/utils/createElement.js';
 import { logger } from '../../../../shared/utils/logger.js';
 import { createTbtCard } from '../../../../shared/tbt/tbtCard.js';
+import { hostOwnsTurnByTurn } from '../../../../shared/tbt/tbtOwner.js';
 import { createOdometerInfo } from './display/odometer/odometerInfo.js';
 import { createSpeedometerScreen } from './speedometer/speedometer.js';
 
@@ -312,13 +313,31 @@ export function createDashboardInfo() {
     evPowerCard.appendChild(evPowerUnit);
 
     // Warning Label (Red label below right circle)
+    // WARN alternates with "PRESS" + back icon (2 s / 3 s) while the warning is active.
+    const warnText = span({ className: 'warn-text', children: ['WARN'] });
+    const warnPress = span({ className: 'warn-press', children: ['PRESS'] });
+    warnPress.insertAdjacentHTML('beforeend',
+        '<svg class="warn-back-icon" viewBox="0 0 24 24" aria-hidden="true">' +
+        '<path d="M9 15 4 10l5-5"/><path d="M4 10h10a6 6 0 0 1 0 12h-3"/></svg>');
     const warningLabel = div({
         className: 'dashboard-warning-label',
-        children: ['WARN']
+        children: [warnText, warnPress]
     });
     if (!getState('warningActive')) {
         warningLabel.style.display = 'none';
     }
+    let warnPhaseTimer = null;
+    const stopWarnCycle = () => {
+        if (warnPhaseTimer !== null) clearTimeout(warnPhaseTimer);
+        warnPhaseTimer = null;
+        warningLabel.classList.remove('show-press');
+    };
+    const runWarnPhase = (press) => {
+        warningLabel.classList.toggle('show-press', press);
+        warnPhaseTimer = setTimeout(() => runWarnPhase(!press), press ? 3000 : 2000);
+    };
+    const startWarnCycle = () => { stopWarnCycle(); runWarnPhase(false); };
+    if (getState('warningActive')) startWarnCycle();
 
     // Alert Indicators Wrapper
     const alertIndicatorsContainer = div({ className: 'alert-indicators-container' });
@@ -376,14 +395,14 @@ export function createDashboardInfo() {
     container.appendChild(alertIndicatorsContainer);
     container.appendChild(tripAnalysisIndicator);
 
-    // Turn-by-turn card, shared with minimalist (shared/tbt/tbtCard.js).
-    const tbtCard = createTbtCard();
-    container.appendChild(tbtCard.element);
-    // "Exibir Card de Navegação" off: the card reads no navigation (the radar still shows).
-    const shownDirections = () =>
-        getState('showNavigationCard') === false ? { active: false } : getState('navigationDirections');
-    tbtCard.update(shownDirections());
-    tbtCard.setRadar(getState('radarAlert'));
+    // Turn-by-turn card, shared with minimalist (shared/tbt/tbtCard.js). When Impulse draws
+    // it (theme.xml <TurnByTurn owner="host"/>, bridge 1.0.3) this theme mounts none.
+    const tbtCard = hostOwnsTurnByTurn(window.Android) ? null : createTbtCard();
+    if (tbtCard) {
+        container.appendChild(tbtCard.element);
+        tbtCard.update(getState('navigationDirections'));
+        tbtCard.setRadar(getState('radarAlert'));
+    }
 
     // Subscriptions
     const updateBarSegments = (tracks, percent) => {
@@ -434,9 +453,10 @@ export function createDashboardInfo() {
     };
 
     const subscriptions = [
-        subscribe('navigationDirections', () => tbtCard.update(shownDirections())),
-        subscribe('showNavigationCard', () => tbtCard.update(shownDirections())),
-        subscribe('radarAlert', radar => tbtCard.setRadar(radar)),
+        ...(tbtCard ? [
+            subscribe('navigationDirections', directions => tbtCard.update(directions)),
+            subscribe('radarAlert', radar => tbtCard.setRadar(radar))
+        ] : []),
         subscribe('clockTime', val => clock.textContent = val),
         subscribe('gearState', val => {
             gear.textContent = val;
@@ -479,6 +499,7 @@ export function createDashboardInfo() {
             logger.log('[DashboardInfo Light] warningActive changed to:', val);
             const isWarnActive = val === true || val === 'true';
             warningLabel.style.display = isWarnActive ? 'block' : 'none';
+            if (isWarnActive) startWarnCycle(); else stopWarnCycle();
         }),
         subscribe('bsdLeft', val => bsdLeftIndicator.style.display = val ? 'block' : 'none'),
         subscribe('bsdRight', val => bsdRightIndicator.style.display = val ? 'block' : 'none'),
@@ -493,6 +514,7 @@ export function createDashboardInfo() {
 
     const cleanup = () => {
         clearInterval(clockInterval);
+        stopWarnCycle();
         subscriptions.forEach(unsubscribe => unsubscribe());
         if (sportSpeedometer?.cleanup) sportSpeedometer.cleanup();
         if (odometerCleanup) odometerCleanup();

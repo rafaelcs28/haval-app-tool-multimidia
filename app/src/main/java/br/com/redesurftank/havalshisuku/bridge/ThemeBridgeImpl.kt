@@ -358,6 +358,15 @@ class ThemeBridgeImpl(private val context: IBridgeContext) {
         }
     }
 
+    /**
+     * Optional additive bridge API (1.0.3): who draws the turn-by-turn card on this page,
+     * `{"v":1,"owner":"host"|"theme"|"none","enabled":bool}`. A theme that declares
+     * `<TurnByTurn owner="host"/>` mounts its own card only when this method is missing.
+     * See docs/architecture/tbt-host-card.md.
+     */
+    @JavascriptInterface
+    fun getTurnByTurnHost(): String = context.turnByTurnHostJson()
+
     /** Optional additive bridge API: persisted UI focus only, never HVAC commands. */
     @JavascriptInterface
     fun getClusterAcFocus(): String = ClusterAcFocusPreference.read {
@@ -533,6 +542,18 @@ class ThemeBridgeImpl(private val context: IBridgeContext) {
     }
 
     /**
+     * Theme → native: show or hide the CarPlay map on display 3 (additive, v1). Same contract as
+     * [setAaClusterMapEnabled]: ask on `app.carplay.session` = active; it does not persist across
+     * disconnects. The map shows only while CarPlay is guiding and owns navigation.
+     */
+    @JavascriptInterface
+    fun setCarPlayClusterMapEnabled(enabled: Boolean) {
+        Log.w(TAG, "setCarPlayClusterMapEnabled enabled=$enabled")
+        br.com.redesurftank.havalshisuku.navigation.CarPlayClusterController
+            .setClusterMapEnabled(enabled, "theme")
+    }
+
+    /**
      * Theme → native: show or hide the Android Auto CLUSTER map on display 3.
      * MAIN Android Auto stays on display 0. Does not persist across disconnects.
      */
@@ -550,7 +571,7 @@ class ThemeBridgeImpl(private val context: IBridgeContext) {
     }
 
     /**
-     * What the theme may see of [canonicalKey]: with "Navegação do Android Auto no painel" off
+     * What the theme may see of [canonicalKey]: with CLUSTER_SHOW_NAVIGATION off
      * (owner, 2026-10-25) the directions read as inactive, the existing "no navigation" value,
      * so every theme hides its turn-by-turn card. Only the theme: radar and HUD keep the real ones.
      */
@@ -646,6 +667,7 @@ class ThemeBridgeImpl(private val context: IBridgeContext) {
             "app.display.3.active_app_icon",
             "app.launcher.apps",
             "app.androidauto.session",
+            "app.carplay.session",
             "app.navigation.directions",
             "app.navigation.radar",
             "app.media.state",
@@ -664,6 +686,7 @@ class ThemeBridgeImpl(private val context: IBridgeContext) {
             "carPlayInDash",
             "projectionMirrorInDash",
             "aaClusterInDash",
+            "carPlayClusterInDash",
             "projectionPreparingD3",
             "projectionCardOverlayAllowed",
             "warningActive",

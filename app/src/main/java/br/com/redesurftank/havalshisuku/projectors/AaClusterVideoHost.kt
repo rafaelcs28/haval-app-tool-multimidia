@@ -24,6 +24,7 @@ import br.com.redesurftank.App
 import br.com.redesurftank.havalshisuku.api.AaClusterProtocol
 import br.com.redesurftank.havalshisuku.managers.AndroidAutoClusterController
 import br.com.redesurftank.havalshisuku.managers.DisplayAppLauncher
+import br.com.redesurftank.havalshisuku.streams.ImpulseStreams
 import br.com.redesurftank.havalshisuku.managers.ClusterSurfaceOutput
 import br.com.redesurftank.havalshisuku.models.SharedPreferencesKeys
 import java.lang.ref.WeakReference
@@ -33,7 +34,7 @@ import java.util.concurrent.atomic.AtomicLong
 object AaClusterVideoHost {
     private const val TAG = "AaClusterVideo"
     val DEFAULT_MAP_BOUNDS = intArrayOf(0, 62, 1920, 658)
-    private const val PANEL_WIDTH = 1920
+    internal const val PANEL_WIDTH = 1920
     private const val PANEL_HEIGHT = 720
     /** Same 70% line apps on D3 clear while the native card or a warning is up. */
     private const val NATIVE_CARD_LEFT = (PANEL_WIDTH * 0.7f).toInt()
@@ -41,7 +42,7 @@ object AaClusterVideoHost {
     @Volatile private var nativeCardShown = false
 
     /** Edge fades over the map (under the theme): hide Google's guidance card and logo. */
-    private const val RIGHT_FADE_LEFT = 1400
+    internal const val RIGHT_FADE_LEFT = 1400
     /**
      * Google offsets its map focus left of its right-edge card: the vehicle sits at
      * x≈785 of the 1920 band, not 960. Shift the stream right so the vehicle is
@@ -49,7 +50,7 @@ object AaClusterVideoHost {
      * strip falls under the opaque part of the left fade.
      */
     private const val VEHICLE_CENTER_SHIFT = 175
-    private const val LEFT_FADE_WIDTH = 520
+    internal const val LEFT_FADE_WIDTH = 520
     private var rightFade: View? = null
     private var leftFade: View? = null
 
@@ -68,6 +69,31 @@ object AaClusterVideoHost {
     private const val MAP_FADE_MS = 300L
     /** True once the remote side renders frames; until then the shown map stays transparent. */
     private var live = false
+
+    /** GPU tee (ImpulseStreams): a decoded frame reached the tee. Called on its GL thread. */
+    internal fun markFrame() {
+        lastFrameAtMs.set(SystemClock.elapsedRealtime())
+    }
+
+    /**
+     * Tee mode: AA's decoder writes into ImpulseStreams' GL texture, and this view is one of the
+     * tee's outputs (the hub's map widgets are the others). Decided once per process.
+     */
+    fun isTeeMode(): Boolean = ImpulseStreams.teeEnabled()
+
+    /**
+     * Tee mode: make sure the decoder's output (the tee input) exists and the controller has it.
+     * It does not depend on the D3 view, so a hub widget can have the map while D3 hides it.
+     * Main thread.
+     */
+    fun ensureTeeOutput() {
+        if (!isTeeMode()) return
+        val tee = ImpulseStreams.mapInput() ?: return
+        if (output === tee) return
+        output = tee
+        generation++
+        AndroidAutoClusterController.onSurfaceAvailable(tee, generation)
+    }
 
     /** Re-reads [mapBounds] (theme bounds changed). Any thread. */
     fun refreshWindow() {
@@ -229,12 +255,19 @@ object AaClusterVideoHost {
     }
     fun isShown(): Boolean = shown
     fun lastFrameElapsedRealtimeMs(): Long = lastFrameAtMs.get()
+
+    /** The map view while frames are on screen, for the card's frost (ClusterCardFrost). Main thread. */
+    internal fun frostSource(): TextureView? = textureView?.takeIf { shown && live }
     fun peekSurface(): Surface? = output?.takeIf { it.isAvailable }?.surface
     internal fun peekOutput(): ClusterSurfaceOutput? = output?.takeIf { it.isAvailable }
     internal fun surfaceGeneration(): Long = generation
 
     /** Capacity can return after an old terminal ACK; no polling or forced release. */
     private fun adoptPendingConsumer() {
+        if (isTeeMode()) {
+            ensureTeeOutput()
+            return
+        }
         val view = textureView ?: return
         val owner = view.surfaceTextureListener as? TextureOwner ?: return
         if (owner.adoptIfPossible()) {
@@ -250,6 +283,8 @@ object AaClusterVideoHost {
         var owned: ClusterSurfaceOutput? = null
             private set
         private var currentTexture: SurfaceTexture? = null
+        /** This view's texture is a tee output (drawn by ImpulseStreams), never the decoder's. */
+        private var teeLocal = false
 
         fun adoptIfPossible(): Boolean {
             if (view !== textureView || owned != null) return false
@@ -265,11 +300,20 @@ object AaClusterVideoHost {
             currentTexture = texture
             applyStreamTransform(view)
             if (view !== textureView) return
+            if (isTeeMode()) {
+                // The tee draws into us; the decoder's output is the tee input.
+                teeLocal = true
+                ImpulseStreams.fanout.addLocalMapOutput(texture)
+                ensureTeeOutput()
+                return
+            }
             adoptPendingConsumer()
         }
         override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, newWidth: Int, newHeight: Int) {
             if (texture !== currentTexture || view !== textureView) return
             applyStreamTransform(view)
+            // Tee: we set the buffer size ourselves and the decoder never sees this surface.
+            if (teeLocal) return
             if (width != newWidth || height != newHeight) {
                 width = newWidth
                 height = newHeight
@@ -278,6 +322,16 @@ object AaClusterVideoHost {
             }
         }
         override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+            if (teeLocal && texture === currentTexture) {
+                // Only a tee output went away: the stream (and any hub widget) carries on. Release
+                // the texture once the GL thread has stopped drawing into it, not before.
+                teeLocal = false
+                currentTexture = null
+                ImpulseStreams.fanout.removeLocalMapOutput(texture) {
+                    mainHandler.post { runCatching { texture.release() } }
+                }
+                return false
+            }
             val matchesCurrent = texture === currentTexture
             val retiring = owned?.takeIf { it.texture === texture }
                 ?: ClusterSurfaceOutput.retained(texture)
@@ -347,7 +401,7 @@ object AaClusterVideoHost {
      * and erases the band before the edge with a transparent gradient (DST_OUT); the layer
      * exists only while that fade is on (card 0).
      */
-    private class MapLayer(context: Context) : FrameLayout(context) {
+    internal class MapLayer(context: Context) : FrameLayout(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
         }
@@ -383,7 +437,7 @@ object AaClusterVideoHost {
         }
     }
 
-    private fun fade(context: Context, left: Int, width: Int, colors: IntArray) =
+    internal fun fade(context: Context, left: Int, width: Int, colors: IntArray) =
         View(context).apply {
             layoutParams = FrameLayout.LayoutParams(width, FrameLayout.LayoutParams.MATCH_PARENT).apply {
                 leftMargin = left

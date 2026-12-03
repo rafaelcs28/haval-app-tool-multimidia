@@ -82,6 +82,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import br.com.redesurftank.havalshisuku.models.BottomBarState
+import br.com.redesurftank.havalshisuku.utils.BottomBarGeometry
 import br.com.redesurftank.havalshisuku.ui.theme.Michroma
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -125,36 +127,247 @@ internal const val V2_LEFT_GROUP_WIDTH_DP = V2_SIDE_CLUSTER_WIDTH_DP + V2_FAN_SL
 internal const val V2_MIN_LEFT_CLEARANCE_DP = 12f
 
 /**
- * Estimated width (dp) of the centred v2 dock. Tiles are 46dp (back/apps/vehicle/home) or 50dp
- * (projection + apps), separated by 10dp; the dynamic slot adds a 5dp separator and one tile;
+ * Every size (dp / sp) that differs between the standard and the large v2 bar. [NORMAL] is the
+ * original layout. [largeV2Metrics] is not a plain 1.5x scale - that would be ~2440dp wide - it grows
+ * heights, icons and text and pays for the width with tighter gaps. Side clusters, both sizes:
+ * left = 2 x 52 + 4 + [leftTilesGap] + [tempWidth] + [seatGap] + [seatWidth];
+ * right = [seatWidth] + [seatGap] + [tempWidth] + [overrideGap] + 44 + [trailing].
+ */
+internal data class V2Metrics(
+        val sideCluster: Float = V2_SIDE_CLUSTER_WIDTH_DP,
+        val fanSlot: Float = V2_FAN_SLOT_WIDTH_DP,
+        val leftTilesGap: Float = V2_LEFT_TILES_GAP_DP,
+        val seatGap: Float = 24f,
+        val overrideGap: Float = 12f,
+        val trailing: Float = 82f,
+        /** Dock: touch tile of an app, and the space between tiles. */
+        val appTile: Float = 50f,
+        // 12 (was 10) is the narrowest gap of the standard bar; [normalV2Metrics] widens it when the
+        // dock has room. The large bar blends from this value, so widening the standard dock leaves it alone.
+        val gap: Float = 12f,
+        val tempWidth: Float = 172f,
+        val tempCenter: Float = 96f,
+        val tempChevronWidth: Float = 38f,
+        val tempFont: Float = 23f,
+        val tempUnitFont: Float = 14f,
+        val seatWidth: Float = 44f,
+        val volumeWidth: Float = 64f,
+        /** Height of the temperature / fan / volume / seat controls, and of the Enviar/Trazer tiles. */
+        val controlHeight: Float = 44f,
+        val transferHeight: Float = 46f,
+        val transferFont: Float = 8f,
+        val transferWideFont: Float = 10f,
+        /** Glyphs (nav icons, fan, seat, volume, chevrons, underline). */
+        val iconScale: Float = 1f,
+        /**
+         * Where fan and volume sit in the free space between their side cluster and the dock: 0 is
+         * centred, 1 is against the dock. The large bar pulls them inwards.
+         */
+        val fanVolumeTowardDock: Float = 0f
+) {
+        val navTile: Float get() = appTile - 4f
+        val appInner: Float get() = appTile - 6f
+        /** App glyph: 4dp bigger than before (tile - 14) inside the same tile, so the dock width is unchanged. */
+        val appIcon: Float get() = appTile - 10f
+        val leftGroup: Float get() = sideCluster + fanSlot
+
+        companion object {
+                val NORMAL = V2Metrics()
+        }
+}
+
+/** Tile sizes tried for the large bar, biggest first; the smallest fits even a full dock in edit mode. */
+private val LARGE_APP_TILES = floatArrayOf(72f, 68f, 64f, 60f, 56f)
+
+/** Large bar: the most (dp) temperature and seat move towards the centre; see [largeSideInwardDp]. */
+internal const val LARGE_SIDE_INWARD_MAX_DP = 40f
+
+/** Large bar: fan and volume sit halfway between centred and against the dock. */
+private const val LARGE_FAN_VOLUME_TOWARD_DOCK = 0.5f
+
+/**
+ * How far (dp, 0..[LARGE_SIDE_INWARD_MAX_DP], whole even dp) the large bar can move temperature and
+ * seat inwards for this dock: only the room left once the dock (tiles chosen without the shift, plus
+ * the dynamic slot when it fits) keeps [V2_MIN_LEFT_CLEARANCE_DP]. A short dock gets the full shift,
+ * a full one little or none, so the shift never costs a tile size or the dynamic slot.
+ */
+internal fun largeSideInwardDp(
+        contentWidthDp: Float,
+        appTiles: Int,
+        showProjectionTile: Boolean,
+        editMode: Boolean,
+        heightDp: Int = BottomBarGeometry.LARGE_HEIGHT_DP
+): Float {
+        val width = minOf(contentWidthDp, V2_PANE_CONTENT_WIDTH_DP)
+        val m = largeV2Metrics(width, appTiles, showProjectionTile, editMode, heightDp)
+        fun slack(dynamic: Boolean) = resolveLeftGroupClearanceDp(
+                width, estimateDockWidthDp(appTiles, showProjectionTile, dynamic, editMode, m), m.leftGroup
+        ) - V2_MIN_LEFT_CLEARANCE_DP
+        val room = if (!editMode && slack(true) >= 0f) slack(true) else slack(false)
+        val even = (room.coerceIn(0f, LARGE_SIDE_INWARD_MAX_DP) / 2f).toInt() * 2f
+        return even
+}
+
+/** Gaps tried for the standard dock, widest first: wider dead space between icons means fewer wrong taps. */
+private val NORMAL_DOCK_GAPS = floatArrayOf(16f, 14f) // 22 was too wide on the car (2026-12-03)
+
+/**
+ * Standard bar sizes: the widest dock gap that fits next to the side groups, keeping room for the
+ * dynamic slot so opening an unpinned app never moves the icons. A full dock (7 apps + projection)
+ * stays at the base 12dp, the widest that still fits that slot.
+ */
+internal fun normalV2Metrics(
+        contentWidthDp: Float,
+        appTiles: Int,
+        showProjectionTile: Boolean,
+        editMode: Boolean
+): V2Metrics {
+        val base = V2Metrics.NORMAL
+        val width = minOf(contentWidthDp, V2_PANE_CONTENT_WIDTH_DP)
+        for (gap in NORMAL_DOCK_GAPS) {
+                val candidate = base.copy(gap = gap)
+                val dock = estimateDockWidthDp(appTiles, showProjectionTile, !editMode, editMode, candidate)
+                if (resolveLeftGroupClearanceDp(width, dock, candidate.leftGroup) >= V2_MIN_LEFT_CLEARANCE_DP) {
+                        return candidate
+                }
+        }
+        return base
+}
+
+/** Content width with the left navigation pane shown; caps the tile choice so it never depends on the pane. */
+internal const val V2_PANE_CONTENT_WIDTH_DP = 1768f
+
+/**
+ * Large bar sizes; the dock tile is the biggest one that fits next to the side groups. The sizes below
+ * are the ones for a 90dp bar; the shipped 70dp [heightDp] blends each of them back towards [V2Metrics.NORMAL].
+ */
+internal fun largeV2Metrics(
+        contentWidthDp: Float,
+        appTiles: Int,
+        showProjectionTile: Boolean,
+        editMode: Boolean,
+        heightDp: Int = BottomBarGeometry.LARGE_HEIGHT_DP,
+        /** Extra room (dp) before the temperature on both sides; from [largeSideInwardDp]. */
+        inwardDp: Float = 0f
+): V2Metrics {
+        val full = largeV2MetricsAt90()
+        val t = ((heightDp - BottomBarGeometry.STANDARD_HEIGHT_DP).toFloat() /
+                (BottomBarGeometry.LARGE_METRICS_REFERENCE_HEIGHT_DP - BottomBarGeometry.STANDARD_HEIGHT_DP)).coerceIn(0f, 1f)
+        val n = V2Metrics.NORMAL
+        fun mix(a: Float, b: Float) = Math.round((a + (b - a) * t) * 2f) / 2f
+        // Text sizes stay whole sp: half sizes make Michroma's glyphs run together ("ENVIAR" -> "ENMAR").
+        fun font(a: Float, b: Float) = Math.round(a + (b - a) * t).toFloat()
+        // Widths that are sums of others are derived, so rounding never breaks the side-cluster sums.
+        val leftTilesGap = mix(n.leftTilesGap, full.leftTilesGap)
+        val seatGap = mix(n.seatGap, full.seatGap)
+        val seatWidth = mix(n.seatWidth, full.seatWidth)
+        val overrideGap = mix(n.overrideGap, full.overrideGap)
+        val chevron = mix(n.tempChevronWidth, full.tempChevronWidth)
+        val tempWidth = mix(n.tempWidth, full.tempWidth)
+        // Temperature and seat move inwards by this much (wider gap after Enviar/Trazer on the left,
+        // before the override button on the right), for a more even spread.
+        val inward = inwardDp
+        val sideCluster = 108f + leftTilesGap + inward + tempWidth + seatGap + seatWidth
+        val base = V2Metrics(
+                sideCluster = sideCluster,
+                fanSlot = mix(n.fanSlot, full.fanSlot),
+                leftTilesGap = leftTilesGap + inward,
+                seatGap = seatGap,
+                overrideGap = overrideGap,
+                trailing = sideCluster - (seatWidth + seatGap + tempWidth + overrideGap + 44f),
+                appTile = mix(n.appTile, LARGE_APP_TILES.last()),
+                gap = mix(n.gap, full.gap),
+                tempWidth = tempWidth,
+                tempCenter = tempWidth - 2 * chevron,
+                tempChevronWidth = chevron,
+                tempFont = font(n.tempFont, full.tempFont),
+                tempUnitFont = font(n.tempUnitFont, full.tempUnitFont),
+                seatWidth = seatWidth,
+                volumeWidth = mix(n.volumeWidth, full.volumeWidth),
+                controlHeight = mix(n.controlHeight, full.controlHeight),
+                transferHeight = mix(n.transferHeight, full.transferHeight),
+                transferFont = font(n.transferFont, full.transferFont),
+                transferWideFont = font(n.transferWideFont, full.transferWideFont),
+                iconScale = n.iconScale + (full.iconScale - n.iconScale) * t,
+                fanVolumeTowardDock = LARGE_FAN_VOLUME_TOWARD_DOCK
+        )
+        val width = minOf(contentWidthDp, V2_PANE_CONTENT_WIDTH_DP)
+        // Prefer sizes that leave room for the dynamic slot, so opening an unpinned app never resizes
+        // the tiles; a full dock gives that slot up (it is skipped when it does not fit).
+        for (reserveDynamicSlot in if (editMode) listOf(false) else listOf(true, false)) {
+                for (fullTile in LARGE_APP_TILES) {
+                        val candidate = base.copy(appTile = mix(n.appTile, fullTile))
+                        val dock = estimateDockWidthDp(
+                                appTiles, showProjectionTile, reserveDynamicSlot, editMode, candidate
+                        )
+                        if (resolveLeftGroupClearanceDp(width, dock, candidate.leftGroup) >= V2_MIN_LEFT_CLEARANCE_DP) {
+                                return candidate
+                        }
+                }
+        }
+        return base
+}
+
+private fun largeV2MetricsAt90(): V2Metrics {
+        val base = V2Metrics(
+                sideCluster = 368f,
+                fanSlot = 96f,
+                leftTilesGap = 8f,
+                seatGap = 12f,
+                overrideGap = 8f,
+                trailing = 64f,
+                appTile = LARGE_APP_TILES.last(),
+                gap = 8f,
+                tempWidth = 188f,
+                tempCenter = 120f,
+                tempChevronWidth = 34f,
+                tempFont = 30f,
+                tempUnitFont = 17f,
+                seatWidth = 52f,
+                volumeWidth = 88f,
+                controlHeight = 72f,
+                transferHeight = 72f,
+                transferFont = 9f,
+                transferWideFont = 12f,
+                iconScale = 1.35f
+        )
+        return base
+}
+
+/**
+ * Estimated width (dp) of the centred v2 dock: nav tiles (back/apps/vehicle/home) and app tiles
+ * (projection + apps) of [metrics] with its gap; the dynamic slot adds a 5dp separator and one tile;
  * edit mode swaps vehicle+home for the ~112dp "Concluir" button.
  */
 internal fun estimateDockWidthDp(
         appTiles: Int,
         showProjectionTile: Boolean,
         showDynamicSlot: Boolean,
-        editMode: Boolean
+        editMode: Boolean,
+        metrics: V2Metrics = V2Metrics.NORMAL
 ): Float {
-        var width = 46f + 46f
+        val nav = metrics.navTile
+        val app = metrics.appTile
+        var width = nav + nav
         var items = 2
         if (showProjectionTile) {
-                width += 50f
+                width += app
                 items++
         }
-        width += appTiles.coerceAtLeast(0) * 50f
+        width += appTiles.coerceAtLeast(0) * app
         items += appTiles.coerceAtLeast(0)
         if (showDynamicSlot) {
-                width += 5f + 50f
+                width += 5f + app
                 items += 2
         }
         if (editMode) {
                 width += 112f
                 items += 1
         } else {
-                width += 46f + 46f
+                width += nav + nav
                 items += 2
         }
-        return width + 10f * (items - 1)
+        return width + metrics.gap * (items - 1)
 }
 
 /**
@@ -167,6 +380,47 @@ internal fun resolveLeftGroupClearanceDp(
         dockWidthDp: Float,
         leftGroupWidthDp: Float = V2_LEFT_GROUP_WIDTH_DP
 ): Float = (contentWidthDp - dockWidthDp) / 2f - leftGroupWidthDp
+
+// ---- Popup inactivity timeout ---------------------------------------------------------------
+
+/** The fan/A-C, temperature, volume and drive-mode popups close after this long without a touch. */
+internal const val POPUP_IDLE_TIMEOUT_MS = 5_000L
+
+/**
+ * Reports touches to the popup inactivity timeout. It only watches (Initial pass, nothing consumed),
+ * so gestures underneath are unaffected.
+ */
+internal fun Modifier.trackPopupTouches(): Modifier = this.pointerInput(Unit) {
+        awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                BottomBarState.popupFingerDown = true
+                BottomBarState.popupTouchTick++
+                try {
+                        do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                        } while (event.changes.any { it.pressed })
+                } finally {
+                        BottomBarState.popupFingerDown = false
+                        BottomBarState.popupTouchTick++
+                }
+        }
+}
+
+/** Closes the v2 quick popups after [POPUP_IDLE_TIMEOUT_MS] without a touch on them or on the bar. */
+@Composable
+internal fun PopupIdleTimeout() {
+        val acOpen = BottomBarState.isAcMenuExpanded
+        val modesOpen = BottomBarState.isSettingsMenuExpanded
+        val hudOpen = BottomBarState.activeSwipeHud != null
+        val fingerDown = BottomBarState.popupFingerDown
+        LaunchedEffect(acOpen, modesOpen, hudOpen, fingerDown, BottomBarState.popupTouchTick) {
+                if (fingerDown || !(acOpen || modesOpen || hudOpen)) return@LaunchedEffect
+                kotlinx.coroutines.delay(POPUP_IDLE_TIMEOUT_MS)
+                BottomBarState.isAcMenuExpanded = false
+                BottomBarState.isSettingsMenuExpanded = false
+                BottomBarState.activeSwipeHud = null
+        }
+}
 
 // ---- Press / selection feedback ------------------------------------------------------------
 
@@ -210,9 +464,14 @@ internal val DOCK_INDICATOR_WIDTH = 30.dp
  * app, dark gray for an app that is open behind it. Grows / shrinks from the centre.
  */
 @Composable
-internal fun DockAppIndicator(active: Boolean, open: Boolean, modifier: Modifier = Modifier) {
+internal fun DockAppIndicator(
+        active: Boolean,
+        open: Boolean,
+        modifier: Modifier = Modifier,
+        sizeScale: Float = 1f
+) {
         val width by animateDpAsState(
-                targetValue = if (active || open) DOCK_INDICATOR_WIDTH else 0.dp,
+                targetValue = if (active || open) DOCK_INDICATOR_WIDTH * sizeScale else 0.dp,
                 animationSpec = tween(durationMillis = DOCK_ANIM_MS, easing = FastOutSlowInEasing),
                 label = "dockIndicatorWidth"
         )
@@ -224,7 +483,7 @@ internal fun DockAppIndicator(active: Boolean, open: Boolean, modifier: Modifier
         if (width > 0.dp) {
                 Box(
                         modifier = modifier
-                                .size(width = width, height = 3.dp)
+                                .size(width = width, height = 3.dp * sizeScale)
                                 .clip(RoundedCornerShape(topStart = 2.dp, topEnd = 2.dp))
                                 .background(color)
                 )
@@ -232,17 +491,18 @@ internal fun DockAppIndicator(active: Boolean, open: Boolean, modifier: Modifier
 }
 
 /**
- * Swipe up on a tile to close its app: no press-and-hold needed, a quick flick or a long drag both
- * count. The tile follows the finger, and on release it slides up and fades, [onClose] runs, and the
- * tile fades back in; a short swipe springs back.
+ * Swipe down on a tile to close its app: no press-and-hold needed, a quick flick or a long drag both
+ * count. The tile follows the finger, and on release it slides down and fades, [onClose] runs, and the
+ * tile fades back in; a short swipe springs back. It used to be a swipe up, which competed with the
+ * bar's own swipe-up action (dashboard / Impulse Home) started from a tile.
  *
- * The gesture is read on the Initial pass and the vertical moves are consumed once it is clearly an
- * upward swipe, so neither the tile's own click handler nor the bar's swipe-up action (dashboard /
- * Impulse Home) also reacts to it. The pointer handler sits outside the graphicsLayer on purpose:
+ * The gesture is read on the Initial pass and the vertical moves are consumed once it is clearly a
+ * downward swipe, so neither the tile's own click handler nor the bar's swipe-down (hide) also reacts
+ * to it; an upward swipe from a tile is left to the bar. The pointer handler sits outside the graphicsLayer on purpose:
  * inside it, the moving layer would feed back into the drag deltas.
  */
 @Composable
-internal fun Modifier.dockSwipeUpToClose(enabled: Boolean, onClose: () -> Unit): Modifier {
+internal fun Modifier.dockSwipeDownToClose(enabled: Boolean, onClose: () -> Unit): Modifier {
         val offset = remember { Animatable(0f) }
         val scope = rememberCoroutineScope()
         val density = LocalDensity.current
@@ -267,21 +527,23 @@ internal fun Modifier.dockSwipeUpToClose(enabled: Boolean, onClose: () -> Unit):
                                 val dx = change.position.x - down.position.x
                                 dy = change.position.y - down.position.y
                                 tracker.addPosition(change.uptimeMillis, change.position)
-                                if (!dragging && dy < -slop && abs(dy) > abs(dx)) dragging = true
+                                if (!dragging && dy > slop && abs(dy) > abs(dx)) dragging = true
                                 if (dragging) {
                                         change.consume()
-                                        val target = dy.coerceIn(-travelPx, 0f)
+                                        val target = dy.coerceIn(0f, travelPx)
                                         scope.launch { offset.snapTo(target) }
                                 }
                         }
                         if (!dragging) return@awaitEachGesture
                         val velocityY = tracker.calculateVelocity().y
-                        val close = dy <= -closeDistancePx ||
-                                (dy <= -flickMinDistancePx && velocityY <= -flickVelocityPx)
+                        // The tile sits ~25dp above the screen edge, so the finger has little room: a
+                        // flick counts from 8dp.
+                        val close = dy >= closeDistancePx ||
+                                (dy >= flickMinDistancePx && velocityY >= flickVelocityPx)
                         android.util.Log.w("DockSwipe", "release dy=$dy velocityY=$velocityY close=$close")
                         scope.launch {
                                 if (close) {
-                                        offset.animateTo(-travelPx, tween(140, easing = FastOutSlowInEasing))
+                                        offset.animateTo(travelPx, tween(140, easing = FastOutSlowInEasing))
                                         currentOnClose()
                                         offset.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
                                 } else {
@@ -292,7 +554,7 @@ internal fun Modifier.dockSwipeUpToClose(enabled: Boolean, onClose: () -> Unit):
         }
         return gesture.graphicsLayer {
                 translationY = offset.value
-                alpha = 1f - (-offset.value / travelPx).coerceIn(0f, 1f)
+                alpha = 1f - (offset.value / travelPx).coerceIn(0f, 1f)
         }
 }
 
@@ -453,7 +715,8 @@ internal fun SpinningFanIndicator(
         isPowerOn: Boolean,
         tint: Color,
         kick: Int = 0,
-        modifier: Modifier = Modifier
+        modifier: Modifier = Modifier,
+        sizeScale: Float = 1f
 ) {
         val rotation = remember { Animatable(0f) }
         var primed by remember { mutableStateOf(false) }
@@ -477,7 +740,7 @@ internal fun SpinningFanIndicator(
         }
         CoffeeOsFanIcon(
                 speed = if (isPowerOn) speed else 0,
-                modifier = modifier.size(38.dp),
+                modifier = modifier.size(38.dp * sizeScale),
                 tint = tint,
                 rotationDegrees = { rotation.value }
         )
@@ -488,7 +751,13 @@ internal fun SpinningFanIndicator(
  * (spring scale) and flashes the accent colour for a moment. The first composition stays quiet.
  */
 @Composable
-internal fun FanLevelLabel(speed: Int, isPowerOn: Boolean, color: Color, modifier: Modifier = Modifier) {
+internal fun FanLevelLabel(
+        speed: Int,
+        isPowerOn: Boolean,
+        color: Color,
+        modifier: Modifier = Modifier,
+        sizeScale: Float = 1f
+) {
         val text = if (!isPowerOn || speed == 0) "OFF" else "$speed"
         var seen by remember { mutableStateOf(false) }
         var flash by remember { mutableStateOf(false) }
@@ -509,7 +778,7 @@ internal fun FanLevelLabel(speed: Int, isPowerOn: Boolean, color: Color, modifie
                 animationSpec = tween(durationMillis = 140),
                 label = "fanLevelColor"
         )
-        Box(modifier = modifier.size(width = 30.dp, height = 14.dp), contentAlignment = Alignment.BottomStart) {
+        Box(modifier = modifier.size(width = 30.dp, height = 14.dp * sizeScale), contentAlignment = Alignment.BottomStart) {
                 AnimatedContent(
                         targetState = text,
                         transitionSpec = { (fadeIn(tween(120)) togetherWith fadeOut(tween(90))).using(SizeTransform(clip = false)) },
@@ -521,7 +790,7 @@ internal fun FanLevelLabel(speed: Int, isPowerOn: Boolean, color: Color, modifie
                                 softWrap = false,
                                 style = TextStyle(
                                         fontFamily = Michroma,
-                                        fontSize = if (value == "OFF") 8.sp else 11.sp,
+                                        fontSize = if (value == "OFF") 8.sp * sizeScale else 11.sp * sizeScale,
                                         fontWeight = FontWeight.Bold,
                                         color = shown
                                 ),
@@ -558,6 +827,7 @@ internal fun ClusterTransferTile(
         description: String,
         widthProgress: Float,
         wideWidthDp: Float,
+        metrics: V2Metrics = V2Metrics.NORMAL,
         modifier: Modifier = Modifier,
         onClick: () -> Unit
 ) {
@@ -592,7 +862,7 @@ internal fun ClusterTransferTile(
         val caption = if (toCluster) "ENVIAR" else "TRAZER"
         val captionStyle = TextStyle(
                 fontFamily = Michroma,
-                fontSize = 8.sp,
+                fontSize = metrics.transferFont.sp,
                 fontWeight = FontWeight.Bold,
                 color = tint
         )
@@ -601,7 +871,7 @@ internal fun ClusterTransferTile(
                 contentAlignment = Alignment.Center,
                 modifier = modifier
                         .dockPressScale(pressed && enabled)
-                        .size(width = tileWidth, height = 46.dp)
+                        .size(width = tileWidth, height = metrics.transferHeight.dp)
                         .clip(RoundedCornerShape(11.dp))
                         .background(pressBg)
                         .semantics { this.contentDescription = description }
@@ -620,7 +890,7 @@ internal fun ClusterTransferTile(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.graphicsLayer { alpha = 1f - progress }
                         ) {
-                                TransferArrow(toCluster, tint, { sweep.value }, Modifier.size(width = 30.dp, height = 18.dp))
+                                TransferArrow(toCluster, tint, { sweep.value }, Modifier.size(width = 30.dp * metrics.iconScale, height = 18.dp * metrics.iconScale))
                                 Spacer(modifier = Modifier.height(3.dp))
                                 Text(text = caption, maxLines = 1, softWrap = false, style = captionStyle)
                         }
@@ -637,9 +907,9 @@ internal fun ClusterTransferTile(
                                 }
                                 if (toCluster) {
                                         arrow()
-                                        Text(text = caption, maxLines = 1, softWrap = false, style = captionStyle.copy(fontSize = 10.sp))
+                                        Text(text = caption, maxLines = 1, softWrap = false, style = captionStyle.copy(fontSize = metrics.transferWideFont.sp))
                                 } else {
-                                        Text(text = caption, maxLines = 1, softWrap = false, style = captionStyle.copy(fontSize = 10.sp))
+                                        Text(text = caption, maxLines = 1, softWrap = false, style = captionStyle.copy(fontSize = metrics.transferWideFont.sp))
                                         arrow()
                                 }
                         }
@@ -725,7 +995,8 @@ private const val SYMBOL_DROP =
 internal fun DriveModeWheelIcon(
         driveMode: String?,
         tint: Color,
-        modifier: Modifier = Modifier
+        modifier: Modifier = Modifier,
+        sizeScale: Float = 1f
 ) {
         val badge = resolveDriveModeBadge(driveMode)
         val shift = animateFloatAsState(
@@ -735,7 +1006,7 @@ internal fun DriveModeWheelIcon(
         )
         Box(
                 modifier = modifier
-                        .size(30.dp)
+                        .size(30.dp * sizeScale)
                         .semantics { this.contentDescription = driveModeDescription(driveMode) }
         ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
@@ -777,9 +1048,9 @@ internal fun DriveModeWheelIcon(
                         label = "driveModeBadge"
                 ) { current ->
                         if (current == null) {
-                                Box(modifier = Modifier.size(15.dp))
+                                Box(modifier = Modifier.size(15.dp * sizeScale))
                         } else {
-                                DriveModeBadgeGlyph(current, Modifier.size(15.dp))
+                                DriveModeBadgeGlyph(current, Modifier.size(15.dp * sizeScale))
                         }
                 }
         }
