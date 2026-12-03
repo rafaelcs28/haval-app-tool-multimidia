@@ -139,10 +139,6 @@ object AndroidAutoClusterController {
             linkStatus = status,
             navigationEvidenceRecent = navigationEvidenceRecent
         )
-        if (availabilityObserved || navigationEvidenceRecent) {
-            br.com.redesurftank.havalshisuku.navigation.CarPlayExperimentalHud
-                .onAndroidAutoAvailability(AndroidAutoSessionTelemetry.isLinkActive(effectiveStatus), nowMs)
-        }
         if (effectiveStatus != status && sessionStopSuppressed.compareAndSet(false, true)) {
             val navigationAgeMs = nowMs - lastNavigationActiveAtMs.get()
             Log.w(
