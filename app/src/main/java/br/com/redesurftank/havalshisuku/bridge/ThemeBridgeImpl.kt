@@ -574,16 +574,13 @@ class ThemeBridgeImpl(private val context: IBridgeContext) {
      * What the theme may see of [canonicalKey]: with CLUSTER_SHOW_NAVIGATION off
      * (owner, 2026-10-25) the directions read as inactive, the existing "no navigation" value,
      * so every theme hides its turn-by-turn card. Only the theme: radar and HUD keep the real ones.
+     * Same while the host card replaces the theme's own (IBridgeContext.themeTurnByTurnReplaced).
      */
-    private fun forTheme(canonicalKey: String, value: String): String {
-        if (canonicalKey != AndroidAutoTelemetryKeys.DIRECTIONS) return value
-        return ThemeNavigationDirectionsPolicy.valueForTheme(
-            canonicalKey,
-            value,
-            AndroidAutoClusterController.navigationShownOnTheme(),
+    private fun forTheme(canonicalKey: String, value: String): String =
+        if (canonicalKey == AndroidAutoTelemetryKeys.DIRECTIONS &&
+            (!AndroidAutoClusterController.navigationShownOnTheme() || context.themeTurnByTurnReplaced()))
             AndroidAutoClusterController.INACTIVE_DIRECTIONS_JSON
-        )
-    }
+        else value
 
     @JavascriptInterface
     fun launchApp(packageName: String, displayId: Int) {

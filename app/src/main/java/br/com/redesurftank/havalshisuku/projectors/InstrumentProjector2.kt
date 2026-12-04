@@ -206,6 +206,9 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
      */
     private val warningCardTopSince = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private var lastTopWarningCardId: String? = null
+    /** Cards that reached the top because BACK closed the card above them (no lockout restart). */
+    private val topRevealedByDismiss: MutableSet<String> =
+            java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** Pending hold-off before the layout follows a warning that cleared on its own. */
     private var warningClearRunnable: Runnable? = null
     private var projectionOverlayBypassActive: Boolean? = null
@@ -341,6 +344,16 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         val active: Boolean
             get() = carPlayInDash || projectionMirrorInDash || projectionPreparingD3 || aaClusterInDash
     }
+    /**
+     * Main-thread task reads are served from the last `am stack list` snapshot (see
+     * DisplayAppLauncher.snapshotForNonBlockingRead); when the background refresh finds the task
+     * list changed, recompute visibility and the mask hole now instead of at the next 5 s watchdog.
+     */
+    private val taskSnapshotListener = Runnable {
+        if (!::root.isInitialized) return@Runnable
+        updateVirtualClusterVisibility(reason = "TASK_SNAPSHOT_CHANGED", forceNativeMaskRefresh = true)
+    }
+
     private val watchdogRunnable =
             object : Runnable {
                 override fun run() {
@@ -420,6 +433,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                                         SharedPreferencesKeys.VIRTUAL_CLUSTER_DISPLAY_ID.key,
                                         SharedPreferencesKeys.ACTIVE_CUSTOM_THEME.key,
                                         SharedPreferencesKeys.THEME_RELOAD_NONCE.key,
+                                        // Who draws the turn-by-turn card is decided at page load.
+                                        SharedPreferencesKeys.CLUSTER_TBT_HOST_REPLACES_THEME_CARD.key,
                                         SharedPreferencesKeys.VIRTUAL_CLUSTER_THEME.key,
                                         SharedPreferencesKeys.CLUSTER_FUEL_DISPLAY_UNIT.key,
                                         // Background keys: the theme needs to know
@@ -1548,7 +1563,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                             pushVirtualDisplayState(1)
                         }
                         ServiceManagerEventType.DISMISS_WARNING -> {
-                            dismissWarnings()
+                            dismissWarnings(args.firstOrNull() as? Long)
                         }
                         ServiceManagerEventType.APP_GEOMETRY_CHANGED -> {
                             // Mask hole only. Do NOT syncSecondaryDisplayApps here:
@@ -1604,6 +1619,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         preferences.registerOnSharedPreferenceChangeListener(bridgePrefsListener)
         ClusterBackgroundSync.addListener(backgroundSyncListener)
         ServiceManager.getInstance().addServiceManagerEventListener(eventListener)
+        br.com.redesurftank.havalshisuku.managers.DisplayAppLauncher.addTaskSnapshotListener(taskSnapshotListener)
         window?.setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
         window?.addFlags(
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
@@ -1672,6 +1688,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         }
         ClusterBackgroundSync.removeListener(backgroundSyncListener)
         ServiceManager.getInstance().removeServiceManagerEventListener(eventListener)
+        br.com.redesurftank.havalshisuku.managers.DisplayAppLauncher.removeTaskSnapshotListener(taskSnapshotListener)
         dataChangedListener?.let { ServiceManager.getInstance().removeDataChangedListener(it) }
         dataChangedListener = null
         vehiclePropertyReader.close()
@@ -1786,6 +1803,17 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                         )
                 )
                 lastTracedAlarmList = value
+            }
+
+            // Fuel-door button: the car adds the refuel id to its warning list (measured
+            // 2026-12-04). Raise the warning state as INFO only when the id is newly added; the
+            // list keeps it for the rest of the trip. See RefuelReadyAlert.
+            if (key == CarConstants.CAR_IPK_SETTING_ALARM_HIS_INFO_LIST.value) {
+                val previousList = lastAlarmListForRefuel
+                lastAlarmListForRefuel = value
+                if (RefuelReadyAlert.isNewlyAdded(previousList, value)) {
+                    ensureUi { startRefuelInfo() }
+                }
             }
 
             // The car re-shows its standing warnings at every power-on, soft ones included, so
@@ -2036,8 +2064,29 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                             )
                         }
                     }
+                    val previousValue = currentWarningValue(key)
                     trackWarningOnset(key, currentValue)
                     val cardStanding = isCardConditionStanding(cardId)
+
+                    // A door opening reopens the door+belt card the driver closed, as the car
+                    // does, even though the belt behind it still stands.
+                    // See ClusterWarningPolicy.reopensDismissedCard.
+                    val reopened =
+                            cardId in dismissedCards &&
+                                    ClusterWarningPolicy.reopensDismissedCard(
+                                            key,
+                                            previousValue,
+                                            currentValue
+                                    )
+                    if (reopened) {
+                        dismissedCards.remove(cardId)
+                        dismissedCardSnapshots.remove(cardId)
+                        persistDismissals()
+                        logClusterPerfEvent(
+                                "warning_card_reopened",
+                                mapOf("warningCard" to cardId, "key" to key, "value" to currentValue)
+                        )
+                    }
 
                     // An acknowledgement lapses only when the condition behind the card
                     // actually goes away — not when the car rewrites the value while it
@@ -2055,7 +2104,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                     // A different card newly rising is another matter: the car brings the
                     // standing cards it preempted back once it closes. See
                     // ClusterWarningPolicy.cardsToRearm.
-                    if (!cardWasStanding && cardStanding) {
+                    if ((!cardWasStanding && cardStanding) || reopened) {
                         val rearmed =
                                 ClusterWarningPolicy.cardsToRearm(
                                         cardId,
@@ -2363,6 +2412,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         )
         updates["projectionCardOverlayAllowed"] = projectionCardOverlayAllowed.toString()
         updates["carPlayClusterInDash"] = isCarPlayClusterInDash().toString()
+        updates["warningKind"] = warningKind
         updates["warningActive"] = isWarningActive.toString()
         updates["warningDismissed"] = isWarningDismissed.toString()
         // cardId is deliberately NOT in this map: batchEvaluateJs would emit it as
@@ -2633,7 +2683,10 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         // Retried here because theme load can come before the car connection has any values.
         restoreDismissalsIfDue()
         refreshWarningCardTopAnchor()
-        val active = unacknowledgedBadgeWarnings().isNotEmpty()
+        val hasCanWarning = unacknowledgedBadgeWarnings().isNotEmpty()
+        val active = hasCanWarning || refuelInfoActive
+        // Only while something is up: a clear keeps the last label through its hold-off.
+        if (active) warningKind = RefuelReadyAlert.warningKind(hasCanWarning, refuelInfoActive)
 
         if (active) {
             cancelPendingWarningClear()
@@ -2661,7 +2714,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
             warningClearRunnable = null
             // Re-check rather than trusting the decision made when this was queued: a warning
             // may have arrived, or been acknowledged, during the hold-off.
-            if (unacknowledgedBadgeWarnings().isEmpty()) {
+            if (unacknowledgedBadgeWarnings().isEmpty() && !refuelInfoActive) {
                 applyWarningState(false, "$reason+holdoff")
             }
         }
@@ -2781,8 +2834,11 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         // "false", which is truthy in JS and would pin the badge on — see the note beside
         // keysToSubscribe in the themes' main.js.
         val wv = webView
+        // warningKind first, so the label is already right when warningActive shows it. Themes
+        // without it ignore the key and keep their red WARN (additive, contract v1.0).
         val js =
-                "control('warningActive', $isWarningActive); control('warningDismissed', $isWarningDismissed);"
+                "control('warningKind', '$warningKind'); " +
+                        "control('warningActive', $isWarningActive); control('warningDismissed', $isWarningDismissed);"
         val loaded = wv != null && webViewsLoaded.getOrDefault(wv, false)
         ClusterPersistentEventLogger.log(
                 "cluster_warning_theme_push",
@@ -2997,6 +3053,28 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
 
     /** Last alarm-list value traced, so the car re-emitting an unchanged list logs nothing. */
     @Volatile private var lastTracedAlarmList: String? = null
+    @Volatile private var lastAlarmListForRefuel: String? = null
+    /** The refuel INFO holds the warning state up (RefuelReadyAlert). Main thread. */
+    private var refuelInfoActive = false
+    /** What the theme's label shows: RefuelReadyAlert.KIND_WARN or KIND_INFO. */
+    private var warningKind = RefuelReadyAlert.KIND_WARN
+    private val refuelInfoExpired = Runnable { stopRefuelInfo("REFUEL_INFO_EXPIRED", immediate = false) }
+
+    private fun startRefuelInfo() {
+        refuelInfoActive = true
+        handler.removeCallbacks(refuelInfoExpired)
+        handler.postDelayed(refuelInfoExpired, RefuelReadyAlert.INFO_MS)
+        logClusterPerfEvent("refuel_ready_info", mapOf("action" to "show"))
+        recomputeWarningState("REFUEL_INFO")
+    }
+
+    private fun stopRefuelInfo(reason: String, immediate: Boolean) {
+        if (!refuelInfoActive) return
+        refuelInfoActive = false
+        handler.removeCallbacks(refuelInfoExpired)
+        logClusterPerfEvent("refuel_ready_info", mapOf("action" to "hide", "reason" to reason))
+        recomputeWarningState(reason, immediate)
+    }
 
     /**
      * The car's alarm list for a trace line. Live, not a first-read snapshot: the key is in
@@ -3029,16 +3107,26 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         val showingCardIds =
                 showing.map { ClusterWarningPolicy.cardIdFor(it.first) }.toSet()
         warningCardTopSince.keys.retainAll(showingCardIds)
+        topRevealedByDismiss.retainAll(showingCardIds)
 
         val topId = showing.firstOrNull()?.let { ClusterWarningPolicy.cardIdFor(it.first) }
         if (topId != lastTopWarningCardId) {
             if (topId != null) {
                 warningCardTopSince[topId] = nowMs
+                // The card above left because the driver closed it (still acknowledged), not
+                // because its condition cleared: the car keeps this card's original cooldown.
+                val previousTop = lastTopWarningCardId
+                if (previousTop != null && previousTop in dismissedCards) {
+                    topRevealedByDismiss.add(topId)
+                } else {
+                    topRevealedByDismiss.remove(topId)
+                }
                 logClusterPerfEvent(
                         "warning_card_became_top",
                         mapOf(
                                 "card" to topId,
                                 "previousTop" to (lastTopWarningCardId ?: "none"),
+                                "revealedByDismiss" to (topId in topRevealedByDismiss),
                                 "cardsShowing" to showingCardIds.size
                         )
                 )
@@ -4156,10 +4244,18 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
      * that card last became top, so a card that has only just appeared — including seatbelt
      * left alone after a door warning drops — cannot be swallowed by an early BACK.
      */
-    override fun dismissWarnings() {
+    override fun dismissWarnings() = dismissWarnings(null)
+
+    /** [pressedAtMs]: wall-clock time of the steering BACK press, null when unknown (theme call). */
+    private fun dismissWarnings(pressedAtMs: Long?) {
         ensureUi {
             refreshWarningCardTopAnchor()
             val showing = unacknowledgedBadgeWarnings()
+            if (showing.isEmpty() && refuelInfoActive) {
+                // BACK closes the refuel INFO at once, like the car's own popup.
+                stopRefuelInfo("BACK", immediate = true)
+                return@ensureUi
+            }
             if (showing.isEmpty()) {
                 Log.d(TAG, "dismissWarnings: nothing un-acknowledged to dismiss")
                 return@ensureUi
@@ -4173,13 +4269,17 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                     showing.map { ClusterWarningPolicy.cardIdFor(it.first) }.distinct().size
             val keyOnsetMs = card.mapNotNull { warningOnsetTimes[it] }.maxOrNull()
             val topSinceMs = warningCardTopSince[cardId]
+            val revealedByDismiss = cardId in topRevealedByDismiss
             val onset =
                     ClusterWarningPolicy.dismissLockoutOnsetMs(
                             keyOnsetMs,
                             topSinceMs,
-                            lastWarningActiveTime
+                            lastWarningActiveTime,
+                            revealedByDismiss
                     )
-            val timeSinceWarning = System.currentTimeMillis() - onset
+            val handledAtMs = System.currentTimeMillis()
+            val timeSinceWarning =
+                    ClusterWarningPolicy.warningAgeAtPressMs(pressedAtMs, handledAtMs, onset)
 
             Log.d(
                     TAG,
@@ -4195,6 +4295,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                             // list at the moment of the press, so a mismatch is visible.
                             "alarmList" to alarmListForTrace(),
                             "timeSinceWarningMs" to timeSinceWarning,
+                            "revealedByDismiss" to revealedByDismiss,
+                            "pressLagMs" to (pressedAtMs?.let { handledAtMs - it } ?: -1L),
                             "keyOnsetAgeMs" to
                                     (keyOnsetMs?.let { System.currentTimeMillis() - it } ?: -1L),
                             "topSinceAgeMs" to
@@ -4248,10 +4350,25 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                     externalDebugPage = loadedExternalDebugHtml
             )
 
+    // Fixed to false while card customization is parked (TbtHostCardSettings.read).
+    private fun hostReplacesThemeTurnByTurn(): Boolean =
+            TbtHostCardSettings.read(preferences).hostReplacesThemeCard
+
     override fun turnByTurnHostJson(): String =
             TbtHostCardPolicy.hostStateJson(
-                    TbtHostCardPolicy.resolveOwner(loadedThemeTurnByTurn(), isSportThemeActive()),
+                    TbtHostCardPolicy.resolveOwner(
+                            loadedThemeTurnByTurn(),
+                            isSportThemeActive(),
+                            hostReplacesThemeTurnByTurn()
+                    ),
                     tbtHostCard.isEnabled()
+            )
+
+    override fun themeTurnByTurnReplaced(): Boolean =
+            TbtHostCardPolicy.themeCardReplaced(
+                    loadedThemeTurnByTurn(),
+                    isSportThemeActive(),
+                    hostReplacesThemeTurnByTurn()
             )
 
     override fun getExtendedTelemetryValue(key: String): String? {

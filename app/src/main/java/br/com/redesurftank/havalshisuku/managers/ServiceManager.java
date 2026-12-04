@@ -966,7 +966,15 @@ public class ServiceManager {
                     clusterService = IClusterService.Stub.asInterface(service);
                     try { clusterService.registerCallback(clusterCallback); } catch (Exception e) {}
                     if (sharedPreferences.getBoolean(SharedPreferencesKeys.ENABLE_INSTRUMENT_CUSTOM_MEDIA_INTEGRATION.getKey(), false)) {
-                        startClusterHeartbeat();
+                        // startClusterHeartbeat() is synchronized on this manager and
+                        // initializeServices() holds that lock for seconds; this callback is on
+                        // the main thread (blocked 3.4 s on 2026-12-04), so start it off-thread.
+                        Handler heartbeatHandler = backgroundHandler;
+                        if (heartbeatHandler != null) {
+                            heartbeatHandler.post(ServiceManager.this::startClusterHeartbeat);
+                        } else {
+                            startClusterHeartbeat();
+                        }
                     }
                 }
                 @Override public void onServiceDisconnected(ComponentName name) { clusterService = null; }
@@ -1105,7 +1113,13 @@ public class ServiceManager {
                                     // LEFT/RIGHT are NOT predicted here. The wheel drives the car
                                     // directly; we learn the resulting card only from msgId=133.
                                     if (key == ClusterKey.BACK) {
-                                        dispatchServiceManagerEvent(ServiceManagerEventType.DISMISS_WARNING);
+                                        // Press time travels with the event: the projector handles it on
+                                        // the main thread, which can be seconds late, and the warning
+                                        // lockout must be judged at the moment the driver pressed.
+                                        dispatchServiceManagerEvent(
+                                                ServiceManagerEventType.DISMISS_WARNING,
+                                                System.currentTimeMillis()
+                                        );
                                     }
                                     if (isLegacySportThemeActive()) {
                                         MainUiManager.getInstance().handleGeneralKeyEvents(

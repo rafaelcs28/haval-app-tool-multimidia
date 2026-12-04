@@ -1661,3 +1661,51 @@ provided an AR override and did not exercise the controller's Navigation path.
 - Telas: theme cards keyed by theme (config dialog no longer switches theme when the catalog loads); installed themes keep their own settings; selected theme first.
 - Minimalist 1.0.14: traction_icon_style Nenhum/Carro/Texto/4x4 with animated picture buttons (new optional theme.xml `<optionImages>`).
 - Validation: assembleDebug, `*Theme*` unit tests, dev-preview style/label checks. APK not installed (another session's uncommitted work in the tree).
+
+## 2026-12-04: Minimalist 1.0.15, regen and RPM indicator styles
+- regen_icon_style (Nenhum / Estático / Dinâmico, green pulse while regenerating) and rpm_icon_style (Nenhum / Dinâmico) with animated picture buttons; the old on/off switches migrate to Nenhum.
+- Validation: npm run build in cluster-widgets/source/v1.0/minimalist; checked in the Vite dev preview (state classes, animation only during regen, pulse colours). Not tested on the car.
+
+## 2026-12-04: D3 cluster map blank with an opaque card (GL 0x502) fixed
+- ClusterMapRenderer always binds the frost sampler to its own texture unit; draw errors are reported.
+- AaClusterVideoHost falls back to the TextureView path if the GPU renderer draws nothing for 3 s; durable `aa_cluster_map` / `aa_cluster_map_local` events.
+- Validation: assembleDebug + unit tests (14 known Windows failures); on the car, AA guiding with an opaque card, 84 frames in 3 s and the map on D3. CarPlay not retested.
+
+## 2026-12-04 — Grande bottom bar layout + 5 s popup timeout
+- Override button pinned at the right edge, right temp/seat mirror the left; Grande docks 6 apps (+projection) at 55dp tiles, gap +1dp; tap popups (temp/volume/fan, classic sliders) close after 5 s.
+- Validation: `:app:testDebugUnitTest --tests '*BottomBar*'` in a clean export, 104/104. Not on the car.
+
+## 2026-12-04 — Bottom bar: bigger icons, tune drive-mode icon, override popup links to bar config
+- Apps/phone/drive-mode/home icons larger; drive-mode uses Material Tune; override 40 dp further right; popup "Configurar barra" opens the bar config dialog (hoisted out of the settings LazyColumn); overscan label shows the applied value on Grande.
+- Validation: see the test line in HANDOFF (clean export, `*BottomBar*` tests + assembleDebug). Not on the car.
+
+## 2026-12-04: AA cluster map comes back after Impulse restarts mid-stream
+- Patched AA Service frees its CLUSTER decoder slot when the codec was released even though stop() failed on the dead host Surface; bundled Service md5 2a057066.
+- Validation: aa-patches Python tests 170 OK; on the car Impulse was killed while the map streamed and the map was live again 6 s later without a reboot.
+
+## 2026-12-04 — Default: foco do menu restaurado após reboot
+
+- Bug: `useFocusCycle` restaurava `focus_manifest_menu`, mas o alinhamento de boot em `default/src/core/main.js` lia só o default estático `option_7`, sobrescrevia e regravava o foco. O menu sempre voltava em Gráficos.
+- Correção: o boot lê `bridge.getPreference('focus_manifest_menu')`; se for um id válido do manifest, vira `focusedMenuItem` e índice do controller; senão mantém `option_7`.
+- Novo teste `default/tests/menuFocusRestore.test.mjs` (3 casos) executa o bloco real do main.js. `node --test` nos dois arquivos de teste do Default: 9/9 passam.
+- `npm run build` do Default: atualizou `app/src/main/res/raw/app.html`.
+- Dev preview (porta 1235): com `pref_focus_manifest_menu=option_2` e reload, menu volta focado em "Modo EV", sem erros de console.
+- Não validado: build do APK, instalação e teste na central. Card ativo continua sem persistência (sem comando HU→carro conhecido; ideia descartada pelo dono).
+
+## 2026-12-04 — TBT card apart from the theme + Telas revamp
+
+- Telas rows renamed and aligned; TBT controls moved into a "Personalizar" popup with a live card preview.
+- "Padrão do tema" removed; card placement no longer comes from the theme (ApexGT 130 → 80).
+- New "Permitir que o tema use o próprio card" (default on, pref stored inverted).
+- Validation: assembleDebug, assembleDebugAndroidTest, TbtHostCardPolicyTest and ServiceChoiceTest passed in an isolated worktree; emulator render checked. Not tested on the car.
+
+## 2026-12-04 — Tanque pronto para abastecer como INFO no mecanismo de aviso
+
+- Medido no carro (2 vezes): o botão da tampa adiciona `Msg_IP_Notification_Important_063` em `car.ipk_setting.alarm_his_info_list`; a lista é histórico (063 fica até reiniciar a central), então só a entrada nova dispara.
+- Decisão do dono: usar o mecanismo de aviso (o popup do próprio carro aparece), mas com etiqueta branca INFO alternando com PRESS ⟲. O primeiro rascunho (popup desenhado pelo host) foi descartado antes de qualquer commit.
+- Host: `RefuelReadyAlert.kt` + `InstrumentProjector2` (`refuelInfoActive` por 8 s ou até BACK, entra em `recomputeWarningState`; novo valor `warningKind` empurrado antes de `warningActive` e no snapshot). Aditivo ao contrato v1.0.
+- Temas: Default 1.4.54 e Minimalist 1.0.16 com `.dashboard-warning-label.info` (branco) e texto INFO; título do Minimalist vira "Informação". `npm run build` dos dois ok.
+- Testes (worktree descartável, HEAD f5fb318a + só esta mudança): `RefuelReadyAlertTest` 5/5, `ClusterWarningPolicyTest` 18/18. Suite completa: 1145 testes, 14 falhas fora desta mudança (13 precisam de `sh`, ausente no Windows; 1 hash de `ServiceManager.java`). `assembleDebug` ok com `-x installCarPlayAgentDependencies` após `npm ci` manual.
+- Preview Default (1235) e Minimalist (1234) a 1920×720: INFO branco ↔ PRESS, volta a WARN vermelho com `warningKind='warn'`; sem erros de console.
+- Instalado no carro 18:41 (APK de v10 91ba4278 + esta mudança; `app.html` do Minimalist 1.0.16 copiado para `files/themes/minimalist/`). Não validado ainda com o botão da tampa. Minimalist 1.0.16 ainda não publicado no catálogo.
+- Doc: `docs/architecture/refuel-ready-alert.md`, `themes-contract-v1.md`.

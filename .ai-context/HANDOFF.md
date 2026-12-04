@@ -4414,6 +4414,13 @@ Not done:
 
 The owner said the non-contract themes don't need WARN / PRESS. deed9688 restores Basic, BasicLight and the legacy Default (sources and `Themes/`) to their state before f47edc0a; v1.0 Default 1.4.53 keeps it. ApexGT (v1.0, 1.0.21) has no warning label at all: it never subscribes to `warningActive`, so adding one would be a new feature, not a port.
 
+### Update 2026-12-03 13:50 — first boot trace (reboot 13:43 by the CarPlay session, no BACK test)
+- `boot_prestart_trace lines=7 firstLineElapsedMs=17186`, captured 1.1 s after `input_listener_registered` (uptime 18.6 s); shells started at 13:44:07.
+- Lines: OEM `Its_IntelligentVehicleControlService` (IVC, pid 2521) logs at W `onDataChanged==> key: <car key>, value: <v>` and `onDataChanged send_package: <subscriber>, key ...` — here engine_oil_low_pressure_warning / oil_low_warning = 0 at 17.2 s, i.e. as Impulse subscribed. IVC is a candidate onset source; still unknown whether it logs warning changes before any app subscribes. No keyevent lines (nobody pressed keys).
+- Still needed: owner's cold boot with a warning showing + BACK before Impulse.
+- Shizuku shell: car rebooted 13:43 (and CarPlay session installed v10 8095b9ca + its uncommitted AA-map change at 13:37), so the server heap reset; memory loop restarted 13:46 (/data/local/tmp/shzloop.sh, 12 samples × 10 min, log shzmem.log). Before the fix: 23-24 MB post-GC after 21 min of Impulse uptime; after: 2.7 MB at 13:31, 3.5 MB at 13:45.
+
+
 ### Update 2026-12-03 14:00: Telas theme list fixes + Minimalist traction styles (bar session)
 
 Commit f87cfae7, pushed to v10.
@@ -4471,3 +4478,316 @@ Not done:
 - Commands: built in throwaway worktrees with assembleDebug and assembleDebugAndroidTest. Full unit run: 1084 tests, only the 4 known failing classes, after the gap test was updated. Renders were made on the hudtest emulator (BottomBarConfigRenderTest, BottomBarRenderTest#render7Apps), and the emulator was stopped afterwards.
 - Risks: not tested on the car. A swipe up that starts on a dock tile closes the app again instead of running the bar's swipe-up action. When the bar's look changes, regenerate the popup's bar pictures with BottomBarConfigRenderTest#renderRealBarsForPreviews.
 - Next: owner checks on the car. The owner's message had an empty item 3, so ask what it was.
+
+### Update 2026-12-04 00:40 — why BACK reaches the warning code late (investigation, no code)
+- Path: inputservice binder thread → ServiceManager logs `cluster_input_key` → `dispatchServiceManagerEvent` → InstrumentProjector2 `eventListener` → `ensureUi` = post to the app MAIN looper → `cluster_input_key_projector` → `dismissWarnings()` (which reads System.currentTimeMillis() there, so lockout age and the next card's topSince are measured at handling time, not press time).
+- Delay key→projector, 12-02..12-04, 39 pairs: median 3 ms; slow ones all BACK, all 2–6 min after a boot: 6310/4258 ms (18:52:31/33, main thread frozen: watchdog check itself ran 1.5 s+ late, missedHeartbeatMs=21520), 1540 ms (20:25:12, during a 1.37 s warning theme push), 541 ms (23:41:05, nothing logged), 270 ms (12-02 13:01).
+- `webview_watchdog_reload` (725×/day on 12-03, every 15 s while the theme is visible) is NOT a reload: v1.0 Default/Minimalist never call `Android.heartbeat()` (only ApexGT does), and no `cluster_webview_loading reason=WATCHDOG_RELOAD` ever follows, i.e. `webView` is null where it fires. Log noise only; useful as a main-thread stall hint when missedHeartbeatMs > ~20000.
+- Each BACK is handled by two projector instances (screen=main_menu and screen=unknown), each with its own warning state and lockout; at 20:25:13 one ignored and the other dismissed the same press. To review.
+- Suspects for the main-thread stalls, unproven: WebView GPU alloc freezes (known), Shizuku commands run ON the main thread (ShizukuCmdStats `[MAIN]`: am stack list ~11/min, dumpsys activity, HvacPanelSuppressor pm/am) — with the new 2-shell pool a main-thread call can now queue behind two background commands (risk introduced by 8095b9ca; heavier at boot).
+- Proposed next: (1) durable main-looper slow-message monitor (message >200 ms → target/callback + sampled main-thread stack); (2) shell pool: main thread never waits for a shell (tryLock only, else one-shot newProcess) + durable event when any caller waits >100 ms; (3) then the press-time fix for dismissWarnings.
+
+### Update 2026-12-04: Minimalist 1.0.15, regen and RPM picture styles (bar session)
+
+- `show_regen_icon` and `show_rpm_icon` (booleans) are replaced by picture combos, like `traction_icon_style`:
+  - `regen_icon_style` (`regenIconStyle`): Nenhum, Estático (default, the old look), Dinâmico. Dinâmico pulses the REGEN label and the lit bars white → #3ee08a → white (1.4 s) while `powerState === 'regen'`. dashboardInfo.js toggles `.regenerating` on the indicator; the keyframes only apply under `.regen-style-dynamic`.
+  - `rpm_icon_style` (`rpmIconStyle`): Nenhum, Dinâmico (default, the existing ring).
+  - A stored `showRegenIcon` / `showRpmIcon` of false becomes Nenhum (`migrateLegacyIconSwitches`), unless a style was already chosen.
+- Previews: `scripts/make-traction-previews.py` now also draws regen-{none,static,dynamic}.webp and rpm-{none,dynamic}.webp; the traction files came out byte-identical.
+- Validated: `npm run build`; in the dev preview, classes and display for every style, `.regenerating` follows powerState, the animation runs only for Dinâmico + regen, and its colours at 0/350/700/1050 ms.
+- Not done: not on the car, and not published to the bobaoapae/preview catalog (same as 1.0.14). The app picture buttons need f87cfae7 or newer; older apps show text pills.
+
+### Update 2026-12-04 — main-thread stall monitor + shell no-wait rule
+- New `diagnostics/MainThreadStallMonitor.kt`, started first thing in `App.onCreate`: a daemon thread pings the main
+  looper every 100 ms; a ping pending >= 200 ms samples the main stack every 150 ms (max 8). Durable event
+  `main_thread_stall` (stallMs, uptimeMs, startedAgoMs, samples, stack0..2 = "xN frames innermost first"), max 1/s.
+- `ShizukuPersistentShell.run`: the main thread only takes a free shell; if both are busy it returns null (one-shot
+  `newProcess` fallback). Events (max 1 per 5 s, with counts): `shizuku_shell_main_fallback`, and
+  `shizuku_shell_wait` when any caller waited >= 100 ms for a shell (waitMs, onMain, command head).
+- Tests: MainThreadStallMonitorTest (3), ShizukuPersistentShellTest +3 (acquire); build + those suites green.
+- Read on the car: `grep -E "main_thread_stall|shizuku_shell_(wait|main_fallback)" cluster-events-YYYYMMDD.log`.
+- Risk: monitor costs one tiny main-thread message per 100 ms; samples take `Thread.getStackTrace` only during a stall.
+
+### Update 2026-12-04 07:15 — first on-car readings (26deb79e installed 07:13, speed-compiled)
+- Monitor works. Startup stalls 07:13: 3.44 s in `ServiceManager.startClusterHeartbeat` (synchronized; main thread
+  blocked on the ServiceManager monitor from `onServiceConnected`:955), 2.59 s `ProjectorManager.ensureProjectors`,
+  1.85 s first WebView draw; later 221 ms = main thread itself running `am stack list`
+  (`BottomBarService.isAndroidAutoMediaSessionReadyForDashboard` -> `DisplayAppLauncher.getStackList`), 646 ms a11y binder.
+- Morning boot 06:32 (owner: "dismissed but another warning behind"): Impulse had 2 cards (door + tirepress) and the
+  car's list had 2 (`Msg_IP_..._001`, `_007`), so the card behind is expected. 4 BACKs: 06:32:58.4 and 06:33:00.1
+  ignored (door card re-appeared at 58.7 after the door toggled, lockout restarted), 06:33:01.98 cleared door,
+  06:33:06.68 cleared tirepress. The DISMISS theme push took 1207 ms and the next BACK waited 1.23 s.
+- Next: find who holds the ServiceManager monitor at startup; move main-thread shell calls off the main thread.
+
+### Update 2026-12-04 07:35 — who holds the main thread at startup (investigation, no code)
+Data: cold boot 07:20 (uptime 12-74 s) + app restart 07:13, all from `main_thread_stall`.
+- **ServiceManager lock.** `ServiceManager.initializeServices` is `synchronized` and runs for seconds. `ForegroundService`
+  starts it from two places: `backgroundHandler.post(shizukuBinderReceived)` (background) and
+  `Shizuku.addBinderReceivedListenerSticky(this::shizukuBinderReceived)` with NO handler = main looper. At cold boot the
+  binder arrives late, the sticky listener wins, so initializeServices runs ON MAIN (stall 2.6 s at uptime 21 s: one-shot
+  shell read + queryBinder + dispatchAllData broadcasts). At 07:13 it ran on the background thread and main blocked 3.4 s in
+  `onServiceConnected` -> `startClusterHeartbeat` (also `synchronized`) waiting for it.
+  Also: `removeBinderReceivedListener(this::shizukuBinderReceived)` builds a new method ref, so it never removes anything (pre-existing).
+  Fix proposed: sticky listener with `backgroundHandler` (API 13.1.5 has the overload, checked with javap), one listener field;
+  `onServiceConnected` posts `startClusterHeartbeat` to ServiceManager's background handler.
+- **Shell commands on main (steady state, likely BACK lag source).** `DisplayAppLauncher` `am stack list` / `dumpsys activity`
+  / `dumpsys audio` called on main from: accessibility `onAppWindowChanged` (2.56 s at 55 s), `InstrumentProjector2.updateVirtualClusterVisibility`
+  inside the ensureUi event listener (1.7 s at 30 s), `BottomBarService.isAndroidAutoMediaSessionReadyForDashboard` (Main coroutine,
+  220-520 ms, repeats), `InstrumentProjector.onCreate`. Fix needs a cached/background stack snapshot — touches CarPlay/AA paths, separate.
+- Others: 5.0 s WebView init blocked in `ConnectivityManager.getActiveNetwork` binder (28.7 s), 4.0 s BottomBar compose at 17.9 s,
+  1.0 s `updateNativeMaskViews` decoding the background bitmap on page finish; D3 projector needed RETRY_1 (28 s).
+
+## Fix: blank AA/CarPlay map on D3 after cb5b4259 — 2026-12-04
+- Cause: `ClusterMapRenderer.drawQuad` set the `uSmall` sampler only while the frost was on, so `samplerExternalOES`
+  and `sampler2D` both sat on unit 0 and every draw failed with GL_INVALID_OPERATION (0x502). Blank D3 map whenever
+  the card was opaque. The 13:49 check missed it because that card was translucent.
+- Fix: `uSmall` always points at unit 1 (texture 0 bound when there is no frost); GL draw errors are reported (max 3).
+- Safety net in `AaClusterVideoHost`: 3 s after the surface turns on, if the renderer drew no frames while the tee
+  is fresh, fall back to the TextureView path (`fallback reason=no_renderer_frames`).
+- Durable trace (cluster-diagnostics): `aa_cluster_map` (view, surface, check, renderer_error, renderer_failed,
+  fallback) and `aa_cluster_map_local` (added, add_failed, lost, first_frame) from `GlFanout`.
+- Car 2026-12-04 07:24 (main-checkout build 00:59, which contains these files), cold boot, AA guiding, opaque card:
+  `check rendererFrames=84 teeAgeMs=18`, no 0x502, map visible on D3 (screencap -d 4).
+- Not checked: CarPlay map on D3 after the fix (same renderer); Impulse Home launch on projection; the D3
+  `setAppDefaultDimensions` 280,0 1360x720 -> 0,0 1920x720 switch when the map goes live (theme behaviour, unchanged here).
+- Files: projectors/ClusterMapRenderer.kt, projectors/AaClusterVideoHost.kt, streams/GlFanout.kt.
+- Build: clean worktree `assembleDebug testDebugUnitTest -x installCarPlayAgentDependencies`: APK OK; 1127 tests,
+  14 known Windows failures (CarPlayBootstrapRoot/ResidentProof/SafetyPublicationGate, SteeringWheelNativeConfigSourceContract).
+
+### Update 2026-12-04: Grande bar — override pinned right, 6 apps at 55dp, 5 s popups (bar session)
+
+- Grande (large v2) bar:
+  - The override (SwapVert) button no longer drifts left with the inward shift. Its trailing space is fixed at the unshifted mirror of the Enviar/Trazer strip, and the shift goes into `overrideGap`, so the right temperature and seat mirror the left ones.
+  - The dock holds one app fewer (6 + projection, or 7), via `LARGE_DOCK_APP_REDUCTION`. Tiles are capped at 55dp (`LARGE_APP_TILE_CAP_AT_90_DP` = 65 at the 90dp reference) and the gap is the blend + 1dp (11.5dp at 70dp). A full dock is 787dp (was 802). Apps past the limit stay in Telas but are not docked.
+- Popup timeouts: tapping temperature or volume used to close the swipe HUD after 1 s, and the fan's AC menu after 5 s. They now all use `POPUP_IDLE_TIMEOUT_MS` (5 s), and so do the classic bar's vertical sliders (was 3 s). The 1 s close after a swipe/drag is unchanged.
+- Validated: `BottomBar*` unit tests in a clean export (104 tests, 0 failures, including the new `largeBar_overrideStaysAtTheRightEdgeWhileTemperaturesMoveInward`).
+- Not tested on the car.
+
+### Update 2026-12-04 07:45 — startup off-main fix (c00c58cf, pushed; NOT on the car yet)
+- `ForegroundService`: sticky Shizuku binder listener registered with `backgroundHandler`, one `binderReceivedListener`
+  field used for add and all 4 removes (old fresh method refs never removed anything).
+- `ServiceManager.onServiceConnected`: posts `startClusterHeartbeat()` to `backgroundHandler` (checked: initializeServices
+  never waits on that handler, so no deadlock).
+- Build green; no unit tests exist for these classes. Install failed 3x at 07:38-07:45 (adb write failures, a pushed file vanished
+  from /data/local/tmp) while the CarPlay and Config Reorg sessions were active on the car; retry later.
+- Verify after a cold boot: no `main_thread_stall` with `ServiceManager.initializeServices` / `startClusterHeartbeat` in stack0;
+  `input_listener_registered` still logs and the cluster heartbeat still starts.
+
+
+## Bar setting round 2 and Telas TBT title — 2026-12-04
+
+- Files: ui/components/BottomBarConfigDialog.kt, CommonComponents.kt (SettingItem.headerAction), SettingsRedesign.kt (header action, alwaysShowCustomContent), ServiceChoiceButtons.kt, TbtCardSection.kt, ui/screens/BasicSettingsScreen.kt, models/BottomBarState.kt, services/BottomBarService.kt (version default only), test ServiceChoiceTest, androidTest BottomBarConfigRenderTest, renders in DOCS/handoff/bar-renders/ui/.
+- Moderna is now the default for installs with no stored bar version. Lista de apps Haval is hidden as a swipe-up/cluster-service option unless it is already the stored choice.
+- Commands: assembleDebug + assembleDebugAndroidTest + testDebugUnitTest --tests *ServiceChoiceTest* (isolated worktree, -x installCarPlayAgentDependencies, because npm ci fails offline; node_modules copied from the main checkout); emulator hudtest renders.
+- Risks: not tested on the car. Animated previews use infinite transitions, but only while the popup is open.
+- Next: the bottom-bar session hoists the dialog for its "Configurar barra" link. Details in DOCS/handoff/BACKLOG-CONFIG-NAV-AA-CARPLAY-AC-2026-11-25.md.
+
+### Update 2026-12-04 12:40 — BACK on a revealed card: car does NOT restart its cooldown (evidence, no code)
+- Boot 12:31: Impulse cards seat belt (top) + tirepress; car list 001+007. BACK 12:31:25.9 (handled +0.44 s, main busy in
+  getStackList) dismissed belt; BACK 12:31:27.5 ignored by Impulse (tirepress top 1.51 s < 2970) but the car cleared its
+  second popup -> owner saw car clear, Impulse WARN left. Same shape as 2026-12-03 23:41. Only 2 BACKs reached Impulse
+  (listener at 19.1 s; prestart trace saw no key lines).
+- Root: `ClusterWarningPolicy.dismissLockoutOnsetMs` = max(keyOnset, cardTopSince), added in d1908502 (Sep 16, no measurement)
+  for "door closes by itself, buried belt revealed". Proposed (awaiting owner OK): revealed-by-BACK -> key onset only;
+  revealed by the top card clearing itself -> keep re-arm; measure against the press time (cluster_input_key) not handling time.
+- Install of c00c58cf: still not on the car. Retry at ~12:35 failed (`device offline`, car likely switched off). Reboot cleared
+  the vmdl tmp dirs; /data/local/tmp/impulse.apk (176 MB, 07:44, owner unknown) still there.
+
+### Update 2026-12-04 12:45 — door tests 12:37-12:38: dismissed belt card re-armed by the door (evidence, no code)
+- c00c58cf IS on the car: install landed 12:39:14 (adb printed "device offline" at the end); speed-compile started ~12:44.
+- 3 door-open rounds (12:37:50, 12:38:02, 12:38:21). Each time the door card rose, `ClusterWarningPolicy.cardsToRearm`
+  re-armed the already-dismissed belt card (`car.basic.seat_belt_warning={1,0,0,0,0}` standing since boot), so Impulse
+  showed door + belt (cardsShowing=2). Owner: the car showed ONLY the door warning. Result: extra BACKs for the belt
+  (54.43 ignored by the revealed-card lockout, 57.32 accepted), and in round 3 closing the door left the belt card and WARN
+  up (12:38:28 door telemetry pushed active=true) until BACK at 12:38:34.
+- Door lockout itself matched: presses at 1.29 s and 2.64 s ignored, 3.63 s accepted (car needed 3 presses too).
+- Conflict: cardsToRearm cites 2026-09-13 (belt card back after door open/close). Today contradicts it for a belt vector
+  standing since boot with the car parked. A confirmar with the owner which case the car re-queues; candidate fix = add the
+  belt card to `cardsTheCarDoesNotRequeue` (like tyre, 2026-10-19), or re-arm only cards whose lamp is lit.
+- Owner parked the BACK timing fix ("keep this in mind"); evidence for it is in the 12:40 note.
+
+### Update 2026-12-04 12:50 — owner test: door + belt are ONE card on the car
+- Owner: door and belt show in the same car card; one BACK dismisses both; closing the door leaves a belt-only alert;
+  with belt dismissed, opening the door shows door+belt again in one badge and one BACK clears both.
+- Impulse has them as two cards (`warningCardGroups` has belt and tyre/oil groups, door alone), hence the extra BACKs.
+  Log 12:42:20-12:43:54 shows the two-card stacking (cardsShowing=2, door over belt).
+- Proposed fix (awaiting OK): add `car.ipk_light.door_warning` to the belt group (card id stays `car.basic.seat_belt_warning`,
+  min of the set, so saved prefs keep working; card ids never reach the theme); and when the door key rises 0->active while
+  that card is dismissed, re-open the card (only the door key: the belt lamp blinks ~1 Hz and must not reopen it).
+  This supersedes the "belt re-armed by door" candidate in the 12:45 note (re-show is right, a separate card is not).
+
+### Update 2026-12-04 13:05 — door + belt one card (implemented)
+- `ClusterWarningPolicy.warningCardGroups`: `car.ipk_light.door_warning` joined the belt group (card id stays
+  `car.basic.seat_belt_warning`). New `reopensDismissedCard(key, prev, new)`: only the door going inactive->active.
+- `InstrumentProjector2` telemetry handler: reads the previous value before `trackWarningOnset`; a door opening while the card
+  is dismissed un-dismisses it, persists, logs durable `cluster_warning_card_reopened` (warningCard, key, value), and runs
+  `cardsToRearm` as for a newly rising card.
+- Tests: ClusterWarningPolicyTest 18/18 (new doorAndBeltAreOneCard, onlyADoorOpeningReopensTheDismissedCard; the re-arm
+  tests use the oil card as the preempting card now). Build green.
+- Car checks: belt+door showing -> one BACK (>= 2.97 s from door opening) clears both; close door -> belt-only card stays;
+  belt dismissed + door opens -> card back (one `cluster_warning_card_reopened`), one BACK clears it; door closes while
+  dismissed -> nothing comes back.
+- Behaviour change to watch: a door opening over a STANDING (not dismissed) belt card no longer re-arms other dismissed cards
+  (it is no longer a "new card"); only a reopen or a newly standing card does.
+
+### Update 2026-12-04 — bottom bar icons, override popup link, overscan label (bottom-bar session)
+- Files: BottomBarUI.kt, BottomBarV2Components.kt, ic_phone_link.xml, MainActivity.kt, ui/navigation/PendingSettingsRequest.kt (new),
+  BasicSettingsScreen.kt (hoist only), BottomBarV2LayoutBudgetTest.kt.
+- Bigger dock icons (apps 32, drive-mode 34, home 28 dp; phone-link drawable scale 1.12). Drive-mode button now uses Material
+  `Icons.Filled.Tune` (owner pick F) instead of the hand-drawn wheel; mode badge unchanged.
+- Override button 40 dp further right on both bar sizes (OVERRIDE_RIGHT_SHIFT_DP); passenger temp/seat do not move.
+- Override popup: version/size pickers replaced by "Configurar barra", which opens Configurações with
+  EXTRA_OPEN_BOTTOM_BAR_CONFIG; BasicSettingsTab seeds `showBottomBarConfig` from PendingSettingsRequest (one-shot).
+  BottomBarConfigDialog + swipe-up AppPickerDialog moved out of the LazyColumn row to the tab's top level.
+- Overscan: all apply paths already add (barHeight - 60); only the popup label showed the stored value. It now reads
+  e.g. "Overscan: 20 dp (+10 da barra = 30 dp)" on Grande.
+- Commands: clean export in C:SERSANESHB, `:APP:TESTDEBUGUNITTEST --TESTS "*BOTTOMBAR*"` (106/106) + `:APP:ASSEMBLEDEBUG` OK. COMMIT 6E1C36E8.
+- Risks: dialog opens over whatever part of the settings list is visible (not scrolled to the bar row). Not tested on the car.
+- Next: install on the car (ask first: restarts Impulse; only while the AA map is off), check the link opens the dialog,
+  then recheck D3 insets + Impulse Home launch on projection (CarPlay session request).
+
+## AA cluster map recovers after an Impulse restart (patched AA Service) — 2026-12-04
+- Cause (reproduced 07:39, Impulse killed while streaming): the dead host Surface made the CLUSTER codec error
+  (queueBuffer -32); `ClusterAvcDecoder.close` saw `stop()` throw although `release()` completed, so the Service
+  quarantined its single decoder slot until process restart. The new Impulse request then failed
+  ("Previous CLUSTER codec has not released its slot", queue capacity exceeded) and the map stayed off until reboot.
+- Fix: a `stop()` failure is logged and ignored once `release()` returned and the callback thread stopped; release or
+  thread failures still quarantine, now with a Log.e. Files: `scripts/aa-patches/integration/src/.../ClusterAvcDecoder.java`,
+  `ClusterIntegration.java`; bundled Service `app/src/main/assets/aa_patches/AndroidAutoService.apk` md5 `2a057066`.
+- Build: `build_unsigned.py --enable-handoff --package-trust-only` with Android Studio JBR 21 through a `java.cmd`
+  wrapper adding `-Dline.separator="\n"`, output in a SHORT path (`C:\pr152lf\svc1204\out`); signed v1+v3 with
+  `bin/debug.keystore` alias `debug`. baksmali diff vs `05fd3775`: only the two changed classes differ.
+- Car 2026-12-04: installed 12:39 (staged automatically, "New Service staged=true"), reboot 12:44, MOUNT_EARLY all 12 s.
+  First session after boot had no video on D0 or D3 (phone link half-connected, "projection USB disconnected");
+  reconnecting the phone fixed D0 and D3. Kill test 13:00:52: new Impulse, CLUSTER LIVE at 13:00:58, no reboot.
+- Tests: aa-patches Python suite 170 OK (1 skipped). App unit tests: 12 failures = known Windows ones plus
+  `BottomBarUIProjectionConfigTest` (bottom-bar code, not this change).
+- Not covered: the black first session after boot is unexplained (not seen to repeat); CarPlay not affected (separate path).
+
+## Telas cluster rows and TBT Personalizar — 2026-12-04
+
+- Files: ui/screens/TelasScreen.kt (three rows, Personalizar, old TBT section removed), ui/components/TbtCardSection.kt (TbtCardCustomizeDialog + TbtLivePreview), models/SharedPreferencesKeys.kt (two titles), androidTest ui/TbtCustomizeRenderTest.kt, renders telas_*.png.
+- Risk: a second WebView in the app process while the popup is open (the cluster WebViews share the process). Static page, no timers, destroyed on close.
+- Next: check on the car that the preview matches the cluster card and that Personalizar's changes move the real card.
+
+### Update 2026-12-04 13:05 — door+belt fix installed over HAVAL_SEEK
+- Installed 13:04:06 over HAVAL_SEEK (192.168.33.101; push 33 s at 5.3 MB/s, then `pm install -r -t`, speed-compiled).
+  The APK was the shared checkout's latest `app-debug.apk` (built after af18920b; may include other sessions' WIP).
+- Cleanup before it: deleted unclaimed /data/local/tmp/impulse.apk (176 MB, owner OK) and abandoned 5 stalled 177 MB
+  install sessions of mine (`pm install-abandon`); /data 94% -> 87% (1.3 GB free).
+- Owner rules saved in memory and sent to all live sessions: prefer HAVAL_SEEK for installs; never switch the PC Wi-Fi away
+  from HAVAL_SEEK; `adb kill-server` after Wi-Fi changes; push + pm install instead of streamed installs.
+
+### Update 2026-12-04 18:20 — boot 18:15: 2 BACKs cleared the car, WARN stayed (3rd case of the parked lockout bug)
+- Car showed tyre then belt; Impulse had belt on top, tyre behind (order differs from the car).
+- BACK 18:15:25.062 (handled +0.63 s; main busy: GPU draw 538 ms + BottomBar `getStackList` 1012 ms) cleared belt; tyre
+  revealed at 25.737. BACK 18:15:28.019 (handled +0.39 s) ignored: tyre "top" 2.675 s < 2970. The car accepted it. Even
+  measured from the press, the gap to the previous press is 2.957 s, so only "revealed-by-BACK -> time from the warning's own
+  onset" (tyre onset 15.9 s old) would have matched. Press-time alone would not.
+
+## Default menu focus restore — 2026-12-04
+
+Files: `cluster-widgets/source/v1.0/default/src/core/main.js` (boot focus alignment),
+`cluster-widgets/source/v1.0/default/tests/menuFocusRestore.test.mjs` (new),
+`app/src/main/res/raw/app.html` (Default build output).
+
+Commands: `node --test tests/acFocus.test.mjs tests/menuFocusRestore.test.mjs` (9 pass);
+`npm run build` in `cluster-widgets/source/v1.0/default`; dev preview check of reload with a
+saved focus. No bridge/contract change: uses existing `getPreference`/`savePreference` and the
+`focus_manifest_menu` key that `useFocusCycle` already wrote.
+
+Risk: low. With no saved value the start item is still `option_7`. Not yet validated on the
+car (needs APK build + install). Out of scope: active card restore (dropped by owner),
+sub-screen restore, ApexGT menu indices (in memory only).
+
+Next steps: build/install the APK and confirm on the car that the menu comes back on the
+last focused item after a reboot.
+
+## TBT card apart from the theme — 2026-12-04
+
+Owner: remove "Padrão do tema", configure the default card apart from the theme, and add "allow
+theme to override the card with their own (default true)". Lands with the Telas revamp (the
+Personalizar popup, renamed rows, Unidade de consumo).
+
+Files: `projectors/TbtHostCardPolicy.kt` (Position.THEME removed; placement theme-independent;
+`resolveOwner(..., hostReplacesThemeCard)`, `themeCardReplaced`), `projectors/TbtHostCard.kt`,
+`models/SharedPreferencesKeys.kt` (`CLUSTER_TBT_HOST_REPLACES_THEME_CARD`, stored inverted),
+`bridge/IBridgeContext.kt` + `bridge/ThemeBridgeImpl.kt` (directions read as inactive for a theme
+whose card is replaced), `projectors/InstrumentProjector2.kt` (owner/flag wiring, theme reload on
+the new key), `ui/components/TbtCardSection.kt` (popup: new switch, no "Padrão do tema", controls
+editable for any theme), `ui/screens/TelasScreen.kt`, `TbtHostCardPolicyTest.kt`,
+`docs/architecture/tbt-host-card.md` §11.
+
+Commands: `gradlew :app:assembleDebug :app:assembleDebugAndroidTest :app:testDebugUnitTest --tests
+'*TbtHostCardPolicyTest' --tests '*ServiceChoiceTest' -x installCarPlayAgentDependencies` in a
+throwaway worktree with only these hunks (passed); emulator hudtest at 1920x720 +
+`TbtCustomizeRenderTest` (DOCS/handoff/bar-renders/ui/telas_2_tbt_customize.png).
+
+Risks: ApexGT's card moves from y=130 to 80 (the theme no longer places it). With the switch off,
+an older theme's other uses of the directions go quiet too. Not tested on the car.
+
+Next steps: install, then on the car check the card position on all three themes, and the switch
+off on a theme that draws its own card (e.g. an older Minimalist).
+
+### Update 2026-12-04 18:40 — BACK on a revealed card times from the warning's onset (91ba4278)
+
+Owner approved the parked fix after the 18:15 boot (tyre then belt; two BACKs cleared both on the
+car, Impulse kept WARN up). Changes:
+- `ClusterWarningPolicy.dismissLockoutOnsetMs(..., revealedByDismiss)`: a card that reached the top
+  because BACK closed the card above uses its key's own onset (the car does not restart the
+  2.97 s cooldown); a card revealed because the one above cleared by itself keeps max(onset, became-top).
+- `warningAgeAtPressMs`: the lockout is judged at the press time, carried by
+  `DISMISS_WARNING` from `ServiceManager` (`System.currentTimeMillis()` at the key callback);
+  press times in the future or >30 s old are ignored. Theme-initiated `dismissWarnings()` passes null.
+- `InstrumentProjector2`: `topRevealedByDismiss` set in `refreshWarningCardTopAnchor`; logs
+  `warning_card_became_top revealedByDismiss=`, `dismiss_warning[_ignored] revealedByDismiss= pressLagMs=`.
+
+Validation: `:app:assembleDebug :app:testDebugUnitTest --tests '*ClusterWarning*'` passed (2 new
+tests). Clean build of 91ba4278 in a throwaway worktree (AA Service md5 2a057066), installed over
+HAVAL_SEEK (gateway was 192.168.33.132 this time, not .101) at 18:39:20 with push + `pm install`,
+speed-compiled; staged AA Service md5 2a057066; Minimalist loaded.
+
+Risk: if the car does restart the cooldown in some case we haven't seen, Impulse now hides a card the
+car still shows (the opposite error). Next: on the next multi-warning boot, check
+`dismiss_warning revealedByDismiss=true` lines against what the car showed, and `pressLagMs`.
+
+## Refuel-ready INFO — 2026-12-04
+
+Owner: the stock "ready to refuel" popup was hidden under Impulse themes. The fuel-door button
+adds `Msg_IP_Notification_Important_063` to `car.ipk_setting.alarm_his_info_list` (a history list;
+063 stays until the head unit restarts). Owner chose: trigger on 063 newly added, raise the normal
+warning state so the car's popup shows, label it white INFO / PRESS instead of red WARN.
+
+Files: `projectors/RefuelReadyAlert.kt` (new), `projectors/InstrumentProjector2.kt` (refuel info
+state, recompute, `warningKind` push/snapshot, BACK), `test/.../RefuelReadyAlertTest.kt` (new),
+Default 1.4.54 + Minimalist 1.0.16 sources and builds, `docs/architecture/refuel-ready-alert.md`,
+`themes-contract-v1.md` (new additive key `warningKind`).
+
+Commands: on the car, read-only `dumpsys car_service` diffs and `logcat -d`; builds in a throwaway
+worktree with only these hunks (`-x installCarPlayAgentDependencies` after manual `npm ci`);
+`npm run build` in both themes. Tests: refuel 5/5, warning policy 18/18; full suite has 14
+failures unrelated to this change (Windows `sh`, `ServiceManager` hash).
+
+Risks: another session is editing the warning-card BACK lockout in the same file
+(InstrumentProjector2); hunks are disjoint but review both together. 8 s INFO duration and the
+pass-through showing the refuel popup are unverified on the car. Second press in one trip shows
+nothing.
+
+Installed on the car 2026-12-04 18:41 (HAVAL_SEEK, push + `pm install -r -t`, AOT `speed`): APK
+built from v10 `91ba4278` + these changes only. Minimalist `app.html` 1.0.16 copied into
+`files/themes/minimalist/` (car `theme.xml` left at 1.0.15; backup `app.html.bak-1.0.15`). The running
+cluster page still holds the old Minimalist until it reloads (next head-unit start or a theme switch).
+
+Next steps: press the fuel-door button, confirm popup + white INFO + BACK; publish Minimalist 1.0.16 to
+the catalogue branch; commit these hunks to v10 when the owner says so.
+
+## TBT card customization parked — 2026-12-04
+
+Owner, after the car test: the Personalizar choices barely changed the card. 45ca4ab7 removes the
+Telas button and pins `TbtHostCardSettings.read` to the defaults (Topo, 100 %, glass 70 % with
+the frost grain and the native frost over the maps; themes keep their own card). Stored values
+are ignored, not deleted. The popup, `readCustomized` and the §11 owner logic stay for the
+rework. TODO: docs/architecture/tbt-host-card.md §12.
+
+Validation: worktree build (assembleDebug) + TbtHostCardPolicyTest (18/18) at de155f51 + these
+files. Not installed on the car yet.

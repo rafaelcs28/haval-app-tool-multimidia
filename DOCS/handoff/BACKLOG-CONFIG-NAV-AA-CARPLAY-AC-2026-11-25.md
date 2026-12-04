@@ -221,3 +221,31 @@ precisa dizer isso.
 - Normal size: the dock gap is 2dp smaller at every dock length (NORMAL_DOCK_GAP_TRIM_DP), so 14/12, and 10 for a full dock. V2Metrics.NORMAL keeps 12, because Grande blends from it.
 - Grande: the temperature is 2sp bigger (LARGE_TEMP_FONT_BOOST_SP) and the seat ventilation glyph 15% bigger (LARGE_SEAT_ICON_SCALE), in the same slots, so the layout and the side groups' inward shift don't change.
 - Renders: docs/handoff/bar-renders/ui/bar_tweaks_before_after.png. The popup's bar_preview_*.webp were recaptured after the change.
+
+## Bar setting round 2 and Telas TBT title — 2026-12-04 (owner)
+
+- Configurações bar row: the bar picture always shows (BottomBarPreview, dimmed while the bar is off). While the bar is on, a "Configurar" button sits between the title and the switch (BottomBarConfigureButton, through the new SettingItem.headerAction). SettingsRow now honours alwaysShowCustomContent, so the expanded area stays visible with the switch off. No other item sets that flag.
+- Moderna (v2) is the default when BOTTOM_BAR_VERSION is unset: BarVersion.fromKey, BottomBarState, BottomBarService and BasicSettingsScreen. A stored "old" stays Clássica. Moderna comes first in the popup.
+- Popup Comportamento: the previews are animated (one graphicsLayer translation each, looping only while the dialog is open), and every description is one line (maxLines 1).
+- Swipe up / cluster service: "Lista de apps Haval" is no longer offered. "App específico" became "Escolher app", and its button shows the picked app's name. A stored app_launcher still works and keeps its button until changed (SwipeUpAction.options).
+- Telas: TbtCardSection has its "Card de navegação no cluster" title back (lost in fb36b8c3 along with the duplicate switch). It now says what the card is, and asks the user to turn on the cluster navigation switch when it is off.
+- Renders: DOCS/handoff/bar-renders/ui/bar_config_{1_summary,2_dialog_modern,3_dialog_classic}.png. The dialog renders pause the test clock, because the looping previews never idle.
+- Validation: built in an isolated worktree with only these hunks. assembleDebug, assembleDebugAndroidTest and ServiceChoiceTest passed, and the emulator renders were checked. Not tested on the car: the car was mid-trip, and another session was installing.
+- Follow-up (bottom-bar session): it will hoist BottomBarConfigDialog and the swipe-up AppPickerDialog to BasicSettingsTab's top level, and open them from PendingSettingsRequest.consumeBottomBarConfig().
+
+## Telas cluster rows and TBT Personalizar — 2026-12-04 (owner)
+
+- The three rows on the right of "Background do Cluster" now spread over that card's height (SpaceBetween):
+  - "Mostrar mapa no cluster durante navegação" (was "Iniciar projeção AA ou CarPlay no cluster automaticamente..."; CLUSTER_SHOW_NAVIGATION, same key). The description says it shows the AA/CarPlay map with turn-by-turn. While it is on, a "Personalizar" button sits before the switch.
+  - "Iniciar aplicativo na projeção no cluster" (was "Iniciar serviço..."; same keys).
+  - "Unidade de consumo" (was "Exibição do cluster" with a second label above the buttons): title and description on the left, Litros/Porcentagem on the right.
+- Personalizar opens TbtCardCustomizeDialog: the former inline TbtCardSection (position, size, style, opacity, "Mostrar no cluster por 15 s"), with a live preview. The preview is a WebView that loads an illustrative SVG map (no tiles) at 1920x720 and injects assets/tbt/hostTbtCard.js, the script the cluster uses. Each change is one configure() call, so the card looks as it will on the cluster. The WebView exists only while the popup is open (destroyed on dispose). Gotcha: the map must be position:absolute, or the card container lays out below the 720 px page and stays invisible.
+- The inline card section below the cards is gone; TbtCardSection is replaced by the dialog.
+- Renders: DOCS/handoff/bar-renders/ui/telas_1_rows.png, telas_2_tbt_customize.png (androidTest TbtCustomizeRenderTest).
+- Validation: isolated worktree, assembleDebug + assembleDebugAndroidTest passed, emulator renders checked. Not tested on the car.
+- Follow-up the same day (owner): "Padrão do tema" is removed (Topo is the default, a stored "theme" reads as Topo), and the card is configured apart from the theme. ApexGT's card moves from y=130 to 80, like the others. New switch in the popup, "Permitir que o tema use o próprio card" (on by default; pref CLUSTER_TBT_HOST_REPLACES_THEME_CARD, stored inverted). Off: the Impulse card is injected into themes that draw their own, and those themes read the directions as inactive, so they hide theirs. The controls are editable whatever the active theme. Contract and bridge are unchanged. Details: docs/architecture/tbt-host-card.md §11.
+
+## TODO — TBT card customization parked (2026-12-04, owner)
+
+- On the car the Personalizar choices (size, style, etc.) barely changed the card. The button is removed. The card is pinned to the defaults: Topo, 100 %, dark glass 70 % with the frost grain, the native frost over the maps, and themes keep their own card. Stored values are ignored, not deleted.
+- To do later: find out why the values didn't reach or show on the car, rework the popup, and bring the button back. Code is kept (TbtCardCustomizeDialog, TbtHostCardSettings.readCustomized). See docs/architecture/tbt-host-card.md §12.
