@@ -427,6 +427,10 @@ class GlFanout(private val onOutputLost: (handle: Int) -> Unit) {
         val (bx0, bx1) = cameraRegion(StreamProtocol.VARIANT_BIRDSEYE)
         val (cx0, cx1) = cameraRegion(StreamProtocol.VARIANT_CAMERA)
         val gap = maxOf(2, ow / 400)
+        // A card mid-resize can hand over a surface a few pixels wide; 1 px crashed this thread
+        // (coerceIn(1, -2)) and took Impulse down six times in a row, and with it the cluster map
+        // (field 2026-12-04). Too narrow for two panes: draw nothing this frame.
+        if (ow - gap - 1 < 1 || oh < 1) return
         val left = (((ow - gap) * (bx1 - bx0)) / ((bx1 - bx0) + (cx1 - cx0))).toInt().coerceIn(1, ow - gap - 1)
         val h = cameraH.toFloat()
         val tw = cameraW.toFloat()
