@@ -57,6 +57,7 @@ internal class ClusterMapRenderer(
     private var window: EGLSurface = EGL14.EGL_NO_SURFACE
     private var program = 0
     private var texture = 0
+    private var drawErrorReported = false
     private var input: SurfaceTexture? = null
     @Volatile var inputSurface: Surface? = null
         private set
@@ -395,6 +396,10 @@ internal class ClusterMapRenderer(
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, texture)
         GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uSampler"), 0)
+        // uSmall must never share unit 0 with the external uSampler: two sampler types on one unit make
+        // every draw GL_INVALID_OPERATION on the head unit's Adreno, and the map stayed blank (field
+        // 2026-12-04, "clearing GL error 0x502" on every frame). It always points at unit 1.
+        GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uSmall"), 1)
         // The small texture is the target of the small pass, so it is bound only for the window pass.
         GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uFrost"), if (frost != null) 1f else 0f)
         if (frost != null) {
@@ -406,6 +411,13 @@ internal class ClusterMapRenderer(
         }
         GLES20.glDisable(GLES20.GL_BLEND)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        if (!drawErrorReported) {
+            val err = GLES20.glGetError()
+            if (err != GLES20.GL_NO_ERROR) {
+                drawErrorReported = true
+                onError("draw: 0x${Integer.toHexString(err)}")
+            }
+        }
         if (frost != null) {
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, 0)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
