@@ -709,7 +709,7 @@ internal fun CoffeeOsSeatVentilationButton(
                                 contentDescription = if (isDriver) "Ventilação Motorista" else "Ventilação Passageiro",
                                 tint = iconTint,
                                 modifier = Modifier
-                                        .size(23.dp * metrics.iconScale)
+                                        .size(23.dp * metrics.iconScale * metrics.seatIconScale)
                                         .graphicsLayer {
                                                 scaleX = iconPop.value * (if (isDriver) -1f else 1f)
                                                 scaleY = iconPop.value
@@ -2094,7 +2094,7 @@ fun CenteredAppLauncherSection(
 			Box(
 				modifier = Modifier
 					.zIndex(if (isBeingDragged) 10f else 1f)
-					.dockSwipeDownToClose(enabled = canCloseApp) {
+					.dockSwipeUpToClose(enabled = canCloseApp) {
 						scope.launch {
 							br.com.redesurftank.havalshisuku.managers.DisplayAppLauncher.closeFromDock(context, pkg)
 						}
@@ -2267,7 +2267,7 @@ fun CenteredAppLauncherSection(
 			Box(
 				modifier = Modifier
 					.dockAppear()
-					.dockSwipeDownToClose(enabled = !isDockEditMode) {
+					.dockSwipeUpToClose(enabled = !isDockEditMode) {
 						scope.launch {
 							br.com.redesurftank.havalshisuku.managers.DisplayAppLauncher.closeFromDock(context, activePkg)
 						}
@@ -3966,7 +3966,7 @@ private val APP_MENU_FIXED_SHORTCUTS = listOf(
         FixedShortcut("settings", "Configurações", "com.beantechs.settings"),
         FixedShortcut("energy", "Energia", "com.beantechs.energyassistant"),
         FixedShortcut("home", "Início GWM", "com.beantechs.launcher"),
-        FixedShortcut("reboot", "Reiniciar", null)
+        FixedShortcut("reboot", "Reboot", null)
 )
 
 @Composable
