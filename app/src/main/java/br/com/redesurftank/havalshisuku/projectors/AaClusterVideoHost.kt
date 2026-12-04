@@ -320,9 +320,15 @@ object AaClusterVideoHost {
     // ---- Tee mode's SurfaceView ------------------------------------------------------------------
 
     /** Decided at the first view: tee mode with a working GL renderer. Main thread. */
+    private const val SURFACE_PATH_ENABLED = false
+
     private fun useSurface(): Boolean {
         surfaceMode?.let { return it }
-        val on = isTeeMode() && ensureRenderer() != null
+        // Field 2026-12-04 (Impulse 214): on the owner's head unit this GL renderer failed every frame
+        // (GLConsumer "clearing GL error 0x502" from the first map frame on) and the cluster stayed
+        // without the map while the stream read LIVE. Android Auto keeps the TextureView path that
+        // worked through 213 until the renderer is proven on this hardware.
+        val on = SURFACE_PATH_ENABLED && isTeeMode() && ensureRenderer() != null
         surfaceMode = on
         Log.w(TAG, "CLUSTER map view=${if (on) "surface" else "texture"}")
         return on
