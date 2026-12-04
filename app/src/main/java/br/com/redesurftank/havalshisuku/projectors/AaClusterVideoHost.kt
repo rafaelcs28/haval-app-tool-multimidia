@@ -97,7 +97,7 @@ object AaClusterVideoHost {
         val view = surfaceView ?: return@Runnable
         if (!shown || !live) return@Runnable
         val got = r.frames - framesAtShow
-        val teeAgeMs = SystemClock.elapsedRealtime() - lastFrameAtMs
+        val teeAgeMs = SystemClock.elapsedRealtime() - lastFrameAtMs.get()
         mapEvent("check", "rendererFrames" to got, "teeAgeMs" to teeAgeMs,
             "visible" to (view.visibility == View.VISIBLE), "window" to surfaceClip.toShortString())
         if (got == 0L && teeAgeMs < SURFACE_CHECK_MS) fallbackToTexture("no_renderer_frames")
