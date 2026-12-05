@@ -4664,6 +4664,40 @@ Data: cold boot 07:20 (uptime 12-74 s) + app restart 07:13, all from `main_threa
   `BottomBarUIProjectionConfigTest` (bottom-bar code, not this change).
 - Not covered: the black first session after boot is unexplained (not seen to repeat); CarPlay not affected (separate path).
 
+## Durable trace of Android Auto's D0 link and video focus — 2026-12-05
+- Why: on the 2026-12-04 trip the AA map on D0 was lost a few times, with no durable record (logcat rolls in minutes, no
+  AA crash or ANR in dropbox).
+- What (15d4687b): the LinkCallback `AndroidAutoNavigationMonitor` already registers also carries code 1
+  `onStatusChanged(device, status, error)`, 2 `onRequestVideoFocus`, 14 `notifyWifiConnectErrorMessage` and
+  15 `onVideoFocusStatusChanged`; they were dropped. Now each change goes to cluster-diagnostics: `aa_link_status`
+  (status/error by name from the vendor enum ordinals, e.g. SHOW_VIDEO, DEACTIVATED, VIDEO_DATA_TIMEOUT, plus the
+  device's mCurrentMode/mStatus), `aa_video_focus`, `aa_video_focus_request`, `aa_nav_focus`, `aa_wifi_error`.
+  Repeats are skipped. Registration and binder death/disconnect log `aa_link_callback`.
+- Parsing: the device parcelable holds USB/Bluetooth parcelables, so only its first two ints are read; status and error
+  are the parcel's last two ints. New file `services/AndroidAutoLinkTrace.kt`, test `AndroidAutoLinkTraceTest`.
+- Car 00:13 (clean build of 7d476abf + this change, speed-compiled): `aa_link_callback state=registered`. No phone was
+  connected, so the link events are NOT yet seen on the car. First check on the next drive:
+  `grep -E 'event=aa_(link|video|nav_focus|wifi)' cluster-events-YYYYMMDD.log`. Video-focus values are logged raw
+  (meaning to be learned from the first sessions).
+- Tests: unit tests 1154, failures only the known Windows classes; assembleDebug OK.
+
+## Failed D3 create no longer leaves a watchdog running all trip — 2026-12-04
+- Cause: on most cold boots the first `InstrumentProjector2` create throws inside `onCreate` (WebView not ready before
+  user unlock: `AndroidRuntimeException: InvocationTargetException`) and `RETRY_1` succeeds. The failed instance had
+  already posted its watchdog and clock and registered listeners; Android never calls `onStop` for a dialog that was
+  never shown, so it logged `webview_watchdog_reload` every 15 s for the whole trip (436 on the 21:38 boot, 81/277 on
+  earlier ones) and refreshed projection state every 5 s from off-screen.
+- Fix (d693a3c4): `onCreate` body moved to `setUpProjector()`, `onStop` body to `releaseProjectorResources()`. A throw in
+  setup runs the cleanup, logs `projector_create_cleanup` (cluster-diagnostics) and rethrows, so ProjectorManager's
+  retry is unchanged. Normal `onStop` behaviour unchanged.
+- Car 23:48 cold boot (clean build of c85bae60 + this change, speed-compiled): INITIALIZE failed, `projector_create_cleanup`
+  logged, `RETRY_1` built D3 6 s later, Minimalist live, zero watchdog reloads afterwards.
+- Tests: assembleDebug OK; unit tests 1152, 11 failures all in the known Windows classes (CarPlayBootstrapRoot,
+  CarPlaySafetyPublicationGate, SteeringWheelNativeConfigSourceContract).
+- Not covered: the D0 AA map losses on the trip are still undiagnosed (no durable D0 trace); the 20:20–20:28 D3 map gap
+  in a clean boot is unexplained. Rafael's dashcam-branch review (keep route watchdog, drop the 0x502 SurfaceView
+  workaround, his slot fix duplicates 8cca7fb8, late-mount AA kill needs on-car proof) is not posted anywhere.
+
 ## Telas cluster rows and TBT Personalizar — 2026-12-04
 
 - Files: ui/screens/TelasScreen.kt (three rows, Personalizar, old TBT section removed), ui/components/TbtCardSection.kt (TbtCardCustomizeDialog + TbtLivePreview), models/SharedPreferencesKeys.kt (two titles), androidTest ui/TbtCustomizeRenderTest.kt, renders telas_*.png.
@@ -4791,3 +4825,35 @@ rework. TODO: docs/architecture/tbt-host-card.md §12.
 
 Validation: worktree build (assembleDebug) + TbtHostCardPolicyTest (18/18) at de155f51 + these
 files. Not installed on the car yet.
+
+### Update 2026-12-04 23:35 — main-thread task reads never wait on a shell (1fbef0aa)
+
+Why: the stall monitor (2026-12-03/04) put 80 of 215 main-thread stalls >= 200 ms on
+`DisplayAppLauncher` shell reads: `am stack list` (`getStackList`), the `dumpsys activity
+activities` fallback of `getTopPackageOnDisplay`, and `dumpsys audio`
+(`hasActiveAndroidAutoAudioPlaybackForMedia`). Main-thread callers: `BottomBarService.
+isAndroidAutoMediaSessionReadyForDashboard` (USB monitor coroutine, now-playing callback),
+`InstrumentProjector2` (`isCarPlayInDash`, `isProjectionMirrorInDash`, `updateVirtualClusterVisibility`,
+watchdog) and the accessibility `onAppWindowChanged` guard reads. BACK was handled 0.4–2.5 s late behind them.
+
+Change: on the main thread these three reads return the last snapshot (`lastKnownStackList`, kept
+across `invalidateStackListCache`; `lastKnownActivitiesTopDump`; the cached audio evidence) and queue
+one deduplicated refresh on a daemon `task-snapshot-refresh` thread. Only a process that never read
+the list blocks once. Background readers and all mutations unchanged. When a refresh changes the
+stack list or the activities dump, `DisplayAppLauncher.addTaskSnapshotListener` listeners run on main;
+`InstrumentProjector2` re-runs `updateVirtualClusterVisibility(reason="TASK_SNAPSHOT_CHANGED",
+forceNativeMaskRefresh=true)` (CarPlay contract rule 23: projection classes follow the real D3).
+
+Validation: `:app:assembleDebug :app:testDebugUnitTest --tests '*DisplayAppLauncher*' --tests
+'*ClusterWarning*'` — 143 tests pass (new `DisplayAppLauncherTaskSnapshotTest`, 4). Clean worktree
+build of 1fbef0aa (AA Service md5 2a057066) installed 23:32:16 over the home LAN (PC was on MILENET;
+HAVAL_SEEK in range but not switched to), speed-compiled. On the car: both projectors created,
+Minimalist loaded, AA `setClusterMapEnabled enabled=true session=active`; 7 main-thread stalls in the
+first minute, none in `DisplayAppLauncher` (render/compose only). Not yet seen: AA/CarPlay map on D3
+after this build (AA was not navigating), a projection moving 0↔3.
+
+Risks: for up to one refresh (~200 ms) plus the main-thread hop, main-thread decisions can use the
+previous task list (e.g. right after a move to D3); the listener corrects visibility/mask once the
+refresh lands, the 5 s watchdog remains the backstop. BottomBar AA readiness can be one refresh late.
+Next: on the car, CarPlay and AA 0→3→0 moves (mask hole, `theme-mirror-cluster` classes), and BACK
+lag (`dismiss_warning pressLagMs=`) on the next multi-warning boot.

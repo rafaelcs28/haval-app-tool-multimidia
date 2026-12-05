@@ -1609,6 +1609,24 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try {
+            setUpProjector()
+        } catch (failure: Throwable) {
+            // show() failed (e.g. WebView not ready before user unlock). Android never calls
+            // onStop for a dialog that was never shown, so without this the dead instance's
+            // watchdog, clock and listeners keep running next to the retried projector.
+            Log.e(TAG, "onCreate failed; releasing what it set up", failure)
+            ClusterPersistentEventLogger.log(
+                    "projector_create_cleanup",
+                    mapOf("error" to (failure.javaClass.simpleName + ": " + failure.message))
+            )
+            runCatching { releaseProjectorResources() }
+                    .onFailure { Log.e(TAG, "Cleanup after failed onCreate threw", it) }
+            throw failure
+        }
+    }
+
+    private fun setUpProjector() {
         handler.post(clockRunnable)
         handler.post(watchdogRunnable)
         preferences.registerOnSharedPreferenceChangeListener(prefsListener)
@@ -1666,6 +1684,11 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     override fun onStop() {
         Log.w(TAG, "onStop: Cleaning up resources")
         logClusterPerfEvent("projector_on_stop")
+        releaseProjectorResources()
+        super.onStop()
+    }
+
+    private fun releaseProjectorResources() {
         handler.removeCallbacks(clockRunnable)
         handler.removeCallbacks(watchdogRunnable)
         cancelPendingWarningClear()
@@ -1725,8 +1748,6 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
 
         setDisplayedGlobalMask(null)
         invalidateGlobalMaskCache()
-
-        super.onStop()
     }
 
     private fun attachCarPlayCleanMapSlot() {

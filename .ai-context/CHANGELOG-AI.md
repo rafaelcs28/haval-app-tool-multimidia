@@ -1709,3 +1709,13 @@ provided an AR override and did not exercise the controller's Navigation path.
 - Preview Default (1235) e Minimalist (1234) a 1920×720: INFO branco ↔ PRESS, volta a WARN vermelho com `warningKind='warn'`; sem erros de console.
 - Instalado no carro 18:41 (APK de v10 91ba4278 + esta mudança; `app.html` do Minimalist 1.0.16 copiado para `files/themes/minimalist/`). Não validado ainda com o botão da tampa. Minimalist 1.0.16 ainda não publicado no catálogo.
 - Doc: `docs/architecture/refuel-ready-alert.md`, `themes-contract-v1.md`.
+
+## 2026-12-04 — Failed D3 projector create cleans up after itself
+
+- `InstrumentProjector2`: a throw in `onCreate` (WebView before unlock) now runs the `onStop` cleanup and logs `projector_create_cleanup` before rethrowing; the orphan's watchdog no longer reloads every 15 s all trip.
+- Validation: assembleDebug OK; unit tests 1152 with only the known Windows failures; car cold boot 23:48 showed the cleanup event, RETRY_1 success and zero watchdog reloads.
+
+## 2026-12-05 — Durable D0 Android Auto link/video-focus trace
+
+- `AndroidAutoNavigationMonitor` + new `AndroidAutoLinkTrace`: LinkCallback codes 1/2/3/14/15 go to cluster-diagnostics on change (`aa_link_status`, `aa_video_focus`, `aa_video_focus_request`, `aa_nav_focus`, `aa_wifi_error`, `aa_link_callback`).
+- Validation: assembleDebug OK; unit tests with only the known Windows failures (new `AndroidAutoLinkTraceTest` 2/2); installed on the car 00:13, callback registered; link events not yet seen (no phone connected).
