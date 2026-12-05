@@ -51,6 +51,15 @@ object CarPlayNavigationMonitor {
     // A restart replays "no route/loading" first, so never sooner than stale guidance is cleared.
     private const val STREAM_SILENCE_RESTART_MS = 60_000L
     private const val SESSION_UP_RESTART_DELAY_MS = 3_000L
+    /**
+     * Waze's CarPlay guidance arrives in pieces (car 2026-12-05 12:19-12:21): within a few ms a full
+     * update (state 1, road, distance) is followed by partial ones (no distance) and "no route"
+     * (state 0) ones, then full again. Taken one by one, the route ended several times a second and
+     * the cluster map and the turn-by-turn went with it (map LIVE 12:19:20, gone 12:19:41). A route
+     * that was guiding ends only after this long without a full update; arrival and a lost link
+     * still end it at once through their own paths (session, stale, lost).
+     */
+    private const val INACTIVE_GRACE_MS = 10_000L
 
     private val thread = HandlerThread("CarPlayNavMonitor").apply { start() }
     private val worker = Handler(thread.looper)
@@ -97,6 +106,12 @@ object CarPlayNavigationMonitor {
         }
     }
 
+    private val graceEnded = Runnable {
+        if (!navigationActive) return@Runnable
+        ClusterPersistentEventLogger.log("carplay_navigation_grace_ended", mapOf("graceMs" to INACTIVE_GRACE_MS))
+        offer(AndroidAutoNavigationTelemetry.inactive(), force = false)
+    }
+
     private val staleGuidance = Runnable {
         Log.w(TAG, "No CarPlay guidance for $STALE_GUIDANCE_MS ms; clearing")
         offer(AndroidAutoNavigationTelemetry.inactive(), force = false)
@@ -135,6 +150,8 @@ object CarPlayNavigationMonitor {
         /** elapsedRealtime of the last guidance callback; 0 = none yet on this binding. */
         @Volatile var lastGuidanceAtMs = 0L
         var restarts = 0
+        /** A partial / no-route piece arrived while guiding and [graceEnded] is pending. */
+        var graceArmed = false
         var requested = false
         var binder: IBinder? = null
         var subscribed = false
@@ -269,6 +286,18 @@ object CarPlayNavigationMonitor {
                 "hasRoad" to !raw?.mAfterManeuverRoadName.isNullOrBlank(),
                 "timeLeftRaw" to (raw?.mTimeRemainingToDestination ?: -1L),
                 "remainingM" to (directions.remainingM ?: -1), "active" to directions.active))
+        }
+        if (!directions.active && navigationActive) {
+            // A partial or "no route" piece while guiding: keep the last full update for now.
+            if (!owner.graceArmed) {
+                owner.graceArmed = true
+                worker.postDelayed(graceEnded, INACTIVE_GRACE_MS)
+            }
+            return
+        }
+        if (owner.graceArmed) {
+            owner.graceArmed = false
+            worker.removeCallbacks(graceEnded)
         }
         worker.removeCallbacks(staleGuidance)
         if (directions.active) worker.postDelayed(staleGuidance, STALE_GUIDANCE_MS)
