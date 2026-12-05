@@ -4,6 +4,7 @@ import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.util.Log;
 import android.view.Surface;
 import br.com.redesurftank.havalshisuku.api.AaClusterProtocol;
 import impulse.cluster.prototype.ClusterFramePump;
@@ -21,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * This adapter is compile/assembly checked, not hardware/phone validated.
  */
 public final class ClusterAvcDecoder implements ClusterFramePump.Decoder {
+    private static final String TAG = "ImpulseAaCluster";
     public interface Events {
         void firstFrameRendered(long presentationTimeUs);
         void failed(Throwable failure);
@@ -146,6 +148,8 @@ public final class ClusterAvcDecoder implements ClusterFramePump.Decoder {
                 problem = released;
                 if (stopProblem != null && stopProblem != released) released.addSuppressed(stopProblem);
             }
+            // Kept from v10 8cca7fb8: a stop failure with a clean release is worth a trace.
+            if (problem == null && stopProblem != null) Log.w(TAG, "CLUSTER codec stop failed; release completed", stopProblem);
         }
         callbacks.quitSafely();
         if (Thread.currentThread() != callbacks) {
