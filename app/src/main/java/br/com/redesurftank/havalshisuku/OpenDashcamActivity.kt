@@ -13,7 +13,8 @@ import br.com.redesurftank.havalshisuku.managers.StealthModeManager
 class OpenDashcamActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!StealthModeManager.isActive()) {
+        // Dashcam off on this car (another owner's install): nothing to open.
+        if (!StealthModeManager.isActive() && br.com.redesurftank.havalshisuku.managers.DashcamFeature.isEnabled()) {
             startActivity(
                 Intent(this, MainActivity::class.java)
                     .putExtra(MainActivity.EXTRA_SCREEN, "Dashcam")

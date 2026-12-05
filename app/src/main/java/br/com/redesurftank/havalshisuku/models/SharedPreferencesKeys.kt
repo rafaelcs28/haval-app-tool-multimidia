@@ -82,6 +82,8 @@ enum class SharedPreferencesKeys(val key: String, val description: String) {
             "disableAvmCarStopped",
             "Desativar camera AVM quando o carro está parado"
     ),
+    // Liga a dashcam inteira (aba, automação, carimbo, trilhas). Instalação nova: desligada (DashcamFeature).
+    ENABLE_DASHCAM_FEATURE("enableDashcamFeature", "Dashcam"),
     ENABLE_DASHCAM_PAUSE_WHILE_CHARGING(
             "enableDashcamPauseWhileCharging",
             "Pausar gravação da dashcam enquanto o veículo estiver carregando e parado"

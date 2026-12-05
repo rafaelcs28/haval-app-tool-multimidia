@@ -1057,6 +1057,25 @@ fun BasicSettingsTab() {
                 )
         }
 
+        // Dashcam inteira (owner, 2026-12-05): instalação nova vem desligada e sem a aba Dashcam.
+        settingsList.add(
+                SettingItem(
+                        title = "Dashcam",
+                        group = SettingsGroups.FEATURES,
+                        description =
+                                "Aba Dashcam, troca de Wi-Fi da câmera, carimbo dos vídeos e " +
+                                        "trajeto GPS. Desligada, a aba some e nada da dashcam roda.",
+                        checked = br.com.redesurftank.havalshisuku.managers.DashcamFeature.run {
+                                isEnabled(); enabledState.value
+                        },
+                        onCheckedChange = {
+                                br.com.redesurftank.havalshisuku.managers.DashcamFeature.setEnabled(it)
+                                br.com.redesurftank.havalshisuku.services.ForegroundService
+                                        .applyDashcamFeature()
+                        }
+                )
+        )
+
         // HotRouter: roteia o hotspot pela WLAN externa (Starlink) com fallback pro 4G.
         settingsList.add(
                 SettingItem(

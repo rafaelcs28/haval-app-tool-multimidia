@@ -1326,8 +1326,10 @@ public class ServiceManager {
         br.com.redesurftank.havalshisuku.hud.HudOverlayController.INSTANCE.start();
         br.com.redesurftank.havalshisuku.radar.RadarManager.INSTANCE.start();
         // GPS trail for the dashcam clips (local only, 72 h). Records only while its switch is on.
-        DashcamGpsTrack.getInstance(context).start();
-        DashcamCarTrack.getInstance(context).start();
+        if (DashcamFeature.isEnabled()) {
+            DashcamGpsTrack.getInstance(context).start();
+            DashcamCarTrack.getInstance(context).start();
+        }
         synchronized (pendingTasks) {
             for (Runnable task : pendingTasks) backgroundHandler.post(task);
             pendingTasks.clear();
@@ -2108,7 +2110,7 @@ public class ServiceManager {
         // Constant, so it is published rather than cached: every snapshot carries it.
         dispatchTelemetryOnly(AndroidAutoTelemetryKeys.API_VERSION, AndroidAutoTelemetryKeys.API_VERSION_VALUE);
         dispatchAppPreferences();
-        DashcamStatusPublisher.dispatchSnapshot();
+        if (DashcamFeature.isEnabled()) DashcamStatusPublisher.dispatchSnapshot();
         for (String key : AndroidAutoTelemetryKeys.SYNTHETIC_KEYS) {
             String value = dataCache.get(key);
             if (value != null) {

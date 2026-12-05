@@ -765,21 +765,7 @@ public class ForegroundService extends Service implements Shizuku.OnBinderDeadLi
             restart();
             return;
         }
-        if (dashcamChargingPauseManager == null) {
-            dashcamChargingPauseManager =
-                    new DashcamChargingPauseManager(
-                            getApplicationContext(), ServiceManager.getInstance());
-        }
-        dashcamChargingPauseManager.start();
-        if (dashcamAutomationManager == null) {
-            dashcamAutomationManager =
-                    new DashcamAutomationManager(
-                            getApplicationContext(), ServiceManager.getInstance());
-        }
-        dashcamAutomationManager.start();
-        br.com.redesurftank.havalshisuku.managers.DashcamAutoStamp.resume(getApplicationContext());
-        br.com.redesurftank.havalshisuku.managers.DashcamStatusPublisher.start(
-                getApplicationContext(), ServiceManager.getInstance());
+        if (br.com.redesurftank.havalshisuku.managers.DashcamFeature.isEnabled()) startDashcam();
         startCarPlaySystemUiIconWatchdogSafely("post-service-init");
         try {
             DisplayAppLauncher.INSTANCE.startAndroidAutoSteeringMediaFocusKeepAlive();
@@ -952,6 +938,51 @@ public class ForegroundService extends Service implements Shizuku.OnBinderDeadLi
      * Estatico e tolerante a servico morto: se nao ha instancia viva, nao ha notificacao para
      * trocar, e o proximo onStartCommand ja monta a certa.
      */
+    /** The dashcam's background parts: automation, charging pause, stamping queue and status. */
+    private void startDashcam() {
+        if (dashcamChargingPauseManager == null) {
+            dashcamChargingPauseManager =
+                    new DashcamChargingPauseManager(
+                            getApplicationContext(), ServiceManager.getInstance());
+        }
+        dashcamChargingPauseManager.start();
+        if (dashcamAutomationManager == null) {
+            dashcamAutomationManager =
+                    new DashcamAutomationManager(
+                            getApplicationContext(), ServiceManager.getInstance());
+        }
+        dashcamAutomationManager.start();
+        br.com.redesurftank.havalshisuku.managers.DashcamAutoStamp.resume(getApplicationContext());
+        br.com.redesurftank.havalshisuku.managers.DashcamStatusPublisher.start(
+                getApplicationContext(), ServiceManager.getInstance());
+        br.com.redesurftank.havalshisuku.managers.DashcamGpsTrack.getInstance(getApplicationContext()).start();
+        br.com.redesurftank.havalshisuku.managers.DashcamCarTrack.getInstance(getApplicationContext()).start();
+    }
+
+    private void stopDashcam() {
+        if (dashcamChargingPauseManager != null) {
+            dashcamChargingPauseManager.stop();
+            dashcamChargingPauseManager = null;
+        }
+        if (dashcamAutomationManager != null) {
+            dashcamAutomationManager.stop();
+            dashcamAutomationManager = null;
+        }
+        br.com.redesurftank.havalshisuku.managers.DashcamStatusPublisher.stop();
+        br.com.redesurftank.havalshisuku.managers.DashcamGpsTrack.getInstance(getApplicationContext()).stop();
+        br.com.redesurftank.havalshisuku.managers.DashcamCarTrack.getInstance(getApplicationContext()).stop();
+    }
+
+    /** Configurações turned the dashcam on or off: follow it now, without a restart. Any thread. */
+    public static void applyDashcamFeature() {
+        ForegroundService service = runningInstance;
+        if (service == null || !ServiceManager.getInstance().isServicesInitialized()) return;
+        boolean on = br.com.redesurftank.havalshisuku.managers.DashcamFeature.isEnabled();
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            if (on) service.startDashcam(); else service.stopDashcam();
+        });
+    }
+
     public static void refreshNotificationForStealth() {
         ForegroundService service = runningInstance;
         if (service == null) {

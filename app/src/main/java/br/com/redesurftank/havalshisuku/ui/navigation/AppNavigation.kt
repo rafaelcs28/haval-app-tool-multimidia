@@ -38,8 +38,13 @@ fun MainScreen(modifier: Modifier = Modifier, initialScreen: String? = null) {
         .getSharedPreferences("haval_prefs", Context.MODE_PRIVATE)
     val advancedUse = prefs.getBoolean(SharedPreferencesKeys.ADVANCE_USE.key, false)
 
+    val dashcamOn = br.com.redesurftank.havalshisuku.managers.DashcamFeature.run { isEnabled(); enabledState.value }
     val menuItems = menuItems.filter { item ->
-        if (item.title == "Frida Hooks") advancedUse else true
+        when (item.title) {
+            "Frida Hooks" -> advancedUse
+            "Dashcam" -> dashcamOn
+            else -> true
+        }
     }
 
     // Abre direto na aba pedida (o chip de atualização manda "Informações"). Título desconhecido
