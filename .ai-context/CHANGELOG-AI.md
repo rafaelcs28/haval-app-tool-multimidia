@@ -1719,3 +1719,23 @@ provided an AR override and did not exercise the controller's Navigation path.
 
 - `AndroidAutoNavigationMonitor` + new `AndroidAutoLinkTrace`: LinkCallback codes 1/2/3/14/15 go to cluster-diagnostics on change (`aa_link_status`, `aa_video_focus`, `aa_video_focus_request`, `aa_nav_focus`, `aa_wifi_error`, `aa_link_callback`).
 - Validation: assembleDebug OK; unit tests with only the known Windows failures (new `AndroidAutoLinkTraceTest` 2/2); installed on the car 00:13, callback registered; link events not yet seen (no phone connected).
+
+## 2026-12-05 — Refuel INFO ends 4 s after the unlock % reaches 100
+
+- `RefuelReadyAlert`: `UNLOCK_PERCENT_PROPERTY_ID = 0x214053fc`, `parsePercent`, `decide` (4 s after 100 %, 5 s with no reading, 30 s cap); `INFO_MS` removed.
+- `InstrumentProjector2`: `refuelInfoJob` polls the % only while the INFO is up; ends with `immediate = true`; cancelled on BACK and teardown.
+- Docs: `refuel-ready-alert.md` updated with the % signal and a "future own notifications" section.
+
+## 2026-12-06 — Map card-edge fade shows the insets, not the car gauges
+- MapInsetFade redraws the native masks over the AA/CarPlay map fade band (ea87d6ad). Tests 25/25 + assembleDebug in a clean export; not on the car yet.
+
+## 2026-12-06 — Impulse starts at system ready (AA map boot race)
+- New `EarlyStartListenerService` (directBootAware no-op listener, auto-enabled via Shizuku); `App` defers start-up to the boot broadcast on an early start; `BootReceiver` runs it.
+- Fixed the attach-time mount (StrictMode on the loopback socket; telnet read stopping at the login prompt → `executeUntilMarker`); script ignores SIGHUP; `aa_early_mount` event; startup apps wait for the mount retry.
+- Validation: assembleDebug + unit tests (known 3 failures only); car cold boot: Impulse 8.96 s, MOUNT_EARLY 10.33 s (result=1), AA 13.85 s (d016fd5d).
+- Committed MainScreenGate (78dfc5c0): close on a live map not yet observed on the car.
+
+## 2026-12-06 — CarPlay early mount; self-compile without -f
+- `CarPlayEarlyMount` + `carplay-early-mount.sh`: CarPlay patches + cluster helper bound at Impulse start, before the CarPlay processes; plan recorded by `ensureMounted`; CP_LATE/CP_RACE keep the reload path (de7eda1b).
+- Post-install self-compile no longer forces (`-f`): a reboot during it left no compiled code and delayed Impulse 7 s (boot 11:19, both mounts LATE).
+- Validation: unit tests (known 3 failures only); car boots 11:29 and owner's 13:53 with iPhone: CP_EARLY, no host reload, CarPlay and AA D3 maps live, no CarPlay restart.

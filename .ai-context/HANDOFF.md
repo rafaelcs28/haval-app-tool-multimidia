@@ -4878,3 +4878,146 @@ gateway 192.168.33.77) already contains 07ebaab8 (checked `doorHoldsBeltOnCard` 
 Open: at 09:28:13 BACK 1.06 s after the door reopened the card was ignored by Impulse (lockout from
 the door's onset); unknown whether the car accepted it. Next: owner repeats belt+door open/close/BACK
 and checks `warning_belt_hold` lines.
+
+## 2026-12-05 — Refuel INFO timed by the unlock percentage
+
+The refuel INFO (de155f51) no longer uses a fixed 8 s. `InstrumentProjector2.startRefuelInfo` now
+reads vendor property `0x214053fc` (unlock %, 0..100) every 250 ms while the INFO is up, and
+`RefuelReadyAlert.decide` ends it 4 s after the % first reads 100 (5 s if unreadable, 30 s cap),
+with no clear hold-off. BACK still closes it at once. The % is not shown on the label (owner).
+Signals for future own notifications (popup, %, lasting unlock, probable button press) are in
+`docs/architecture/refuel-ready-alert.md` § Future.
+
+Files: `projectors/RefuelReadyAlert.kt`, `projectors/InstrumentProjector2.kt`,
+`RefuelReadyAlertTest.kt`, `docs/architecture/refuel-ready-alert.md`.
+Risk: one extra Shizuku binder read every 250 ms for ~5 s per press only. Not yet seen on the car;
+next fuel stop: check `refuel_ready_info` lines (`unlocked afterMs`, `hide REFUEL_UNLOCKED`) in
+cluster-diagnostics against when the car's popup closes.
+
+### Update 2026-12-06 — map card-edge fade no longer shows the car's gauges (ea87d6ad, bottom-bar session)
+- Cause: the AA/CarPlay map SurfaceView cuts through the window (masks included); with the native card/warning up its last 154 px fade to transparent, so the car's own range/battery gauge showed through (owner photo 2026-12-04).
+- Fix: `projectors/MapInsetFade.kt`, a view just above the SurfaceView in both hosts, redraws the native masks in the band (0 -> full over the first 30%). Rows without a mask still dissolve into the car's card.
+- Validation: clean export, `*ClusterMap*`/`*AaCluster*`/`*CarPlayCluster*` 25/25, assembleDebug OK. NOT installed on the car yet, and not seen with a warning up.
+- Risk: the view draws the mask container via View.draw(); if the masks change while the band is up it redraws only on the next window/look change.
+
+### Update 2026-12-06 11:00 — D3 global mask built off main, task snapshots warmed (9a9deaf1)
+
+Stall monitor, boot window 10–20 s after start (2026-12-04/05): global mask composite (decode + scale
++ Kotlin per-pixel luminance loop, 1920×720) on main at `onPageFinished` and on D1-ready, 0.4–1.4 s
+each; first main-thread shell read still blocking once (~2.2 s); WebView `getActiveNetwork` 4.6–7.5 s
+(Chromium, not changed); bottom-bar first compose 2.2–2.6 s at +3 s (not changed); GPU
+`nSyncAndDrawFrame` waits mostly mid-drive, up to 35 s (known hab issue, not changed).
+
+Changes: `projectors/ClusterMaskComposer.kt` (new: daemon `cluster-mask-build` thread; bundled
+`d3_mask.png` — verified opaque — converted once per process with a ColorMatrix filter). IP2:
+`obtainGlobalMaskBase` never builds on the caller's thread; `requestGlobalMaskBuild` /
+`onGlobalMaskBuilt` (generation counter, superseded builds dropped); `prewarmGlobalMask` at
+projector creation and on D1 background change; while a build is pending the mask on screen stays
+(no per-mask fallback flash). Owner rule (2026-12-06): the mask must not appear after the theme —
+measured window projector→page-finished 1.2–8 s, so the composite should be ready first;
+`native_mask_built themeWaitedMs=` shows any wait (expected 0). The pre-existing D1-wallpaper hold
+can still show the theme before the mask (by design, e.g. 2026-12-05 09:27). `DisplayAppLauncher.
+warmTaskSnapshots` from `ForegroundService.shizukuBinderReceived`. `MainThreadStallMonitor.
+formatStack` keeps the caller of ShizukuUtils/ShizukuPersistentShell.
+
+Validation: in a throwaway worktree (HEAD + only these hunks; the main checkout's unit tests don't
+compile because of another session's untracked Robolectric `MapInsetFadeTest`): `:app:assembleDebug`
++ `--tests '*MainThreadStall*' '*DisplayAppLauncher*' '*ClusterWarning*'` — 150 pass. Not installed:
+another session installed at 10:48:39 on network PAULO (car 192.168.0.101). Next: install, then check
+`native_mask_built` (buildMs, themeWaitedMs=0) and that no `convertLuminanceToAlpha` /
+first-read shell stalls remain at boot; mask looks identical.
+
+## AA map boot race: Impulse starts at system ready — 2026-12-06
+
+Field: on 2026-12-05 the 11:23 trip had no AA D3 map. The root mount log (`/data/local/tmp/aa-cluster-early.log`,
+read via telnet) showed `MOUNT_LATE 21`: that boot ran ~5 s slow (OEM IVC trace at 26.9 s vs ~22 s), Impulse
+reached the mount at 21 s, Android Auto was already up, so it stayed stock all trip. 16 such boot-time
+MOUNT_LATE lines in the log (~7% of boots). Not the theme, the card, or MainScreenGate.
+
+Boot timeline (12-06, `/proc/<pid>/stat` start times): system_server 6.0 s, OEM persistent apps
+8.5–10.9 s, idle until boot animation exit (13.4 s), Impulse 13.6 s (first of the boot broadcast, receiver
+priority 999), AA 16.2 s (bound by a system component, no receiver to beat). telnetd is up at 2.7 s.
+
+Change (d016fd5d):
+- `services/EarlyStartListenerService.kt`: no-op directBootAware notification listener; NMS binds it at
+  system ready, starting the process ~9 s. Enabled automatically by `ServiceManager` via Shizuku
+  (`early_start_listener_enabled`); fresh installs start early from the second boot.
+- `App`: early start (sys.boot_completed != 1) runs only the mount; the rest of start-up (`runStartup`)
+  waits for BootReceiver (LOCKED_BOOT_COMPLETED) or a 500 ms `sys.boot_completed` watcher. Normal starts
+  unchanged.
+- Two old bugs that always failed the attach-time mount (the background retry did the work ~0.4 s
+  later): StrictMode NetworkOnMainThreadException on the loopback telnet (now `permitNetwork` for that
+  call only), and `TelnetClientWrapper.executeCommand` returning at telnetd's login prompt (new
+  `executeUntilMarker`, exact-line marker typed as `A""A_...`; the echo wraps on this shell). Script:
+  `trap '' HUP`, uptime with 0.01 s.
+- `aa_early_mount` event (result, processStartMs, attachStart/EndMs, startupMs, reason).
+- `StartupAppManager.onBootCompleted` waits ≤10 s while the mount retry is still running.
+
+Validation: assembleDebug + unit tests (known 3 Windows failures only). Car, cold boot 11:08: Impulse
+8.96 s, `MOUNT_EARLY all 10.33`, `aa_early_mount result=1` (attach 9.52–10.35 s, no retry), AA 13.85 s;
+start-up at 11.5 s on the boot broadcast; CarPlay reload + SystemUI refresh unchanged and OK. Not yet
+checked: a phone session's D3 map on this boot.
+
+Also committed 78dfc5c0 (MainScreenGate: AA/CarPlay D3 maps close on engine_state main screen off).
+On the car since 12-05 11:20; gate events fire, but no screen-off yet with a map live.
+
+Next (owner decision): CarPlay early mount. Impulse now starts before the CarPlay processes (~14–15 s),
+so binding the CarPlay patch + cluster helper at attach would remove the boot host reload and the
+SystemUI overlay refresh (Regra 43). Needs an iPhone session test per the CarPlay contract.
+Risk: if NMS ever stops binding the listener early, behaviour falls back to the old 13.6 s start.
+
+### Update 2026-12-06 14:15 — local copy of internet (IMAGE_URL) wallpapers (b40b7af8)
+
+Question from the owner: is a wallpaper picked from the internet (Web tab / Wallhaven) kept locally?
+Before: only in Coil's default disk cache — CE `cacheDir/image_cache` (absent before user unlock,
+which comes ~15.5 s, after the app starts at 14.7–23 s), trimmable by the system, and subject to the
+server's freshness headers (Wallhaven: `max-age=2592000` with a large `Age`). Offline + stale → D1
+black and D3 masks held by `ClusterBackgroundSync`.
+
+Change: `ClusterBackgroundSync.enqueueRemote` success writes the decoded bitmap once (daemon thread
+`wallpaper-mirror`, tmp + rename; JPEG 95, PNG if alpha) to device-protected
+`files/wallpaper-cache/<sha256(url)[0..40]>.img`; newest 3 copies kept (`mirrorsToPrune`, current never
+deleted). `resolveStillBackground` IMAGE_URL: memory → local copy (`FromFile`, no network) → Coil.
+`InstrumentProjector.loadRemoteImage` paints the `FromFile` copy via `loadFileBackground`. What the user
+selects and the prefs are unchanged; the first start after install still downloads once, then copies.
+
+Validation: throwaway worktree (HEAD 736353d4 + these 3 files): `:app:assembleDebug` +
+`--tests '*ClusterBackgroundSync*' '*ClusterWarningPolicy*' '*MainThreadStallMonitor*'` pass
+(ClusterBackgroundSyncTest 10/10, 3 new). Not installed (owner: wait for the other session). Car
+currently uses PRESET, so to see it: pick an internet wallpaper, check
+`/data/user_de/0/br.com.redesurftank.havalshisuku/files/wallpaper-cache/`, then cold start offline.
+
+## CarPlay early mount + self-compile window — 2026-12-06
+
+- `CarPlayEarlyMount` + `assets/carplay_early/carplay-early-mount.sh`: at Impulse start (main process, background thread after the AA mount) binds the staged CarPlay APKs + cluster helper before the CarPlay processes start. Only with a plan recorded by `ensureMounted` for this build (lastUpdateTime stamp); CP_LATE/CP_RACE fall back to the old reload. Event `carplay_early_mount`; root log `/data/local/tmp/carplay-early.log`.
+- Car cold boot 11:29: AA MOUNT_EARLY 10.30 (AA 15.29), `CP_EARLY CPCL_MOUNTED` 11.46 (CarPlay 13.84/14.93), helper ALREADY, no host reload, no SystemUI refresh, helper mapped in host, APK MD5s = contract pins, NavigationBar present, no CarPlay crash. NOT yet tested with an iPhone session (icons, D0/D3 video, D3 map) — required by the CarPlay contract.
+- Self-compile no longer uses `-f`: a reboot during the forced recompile (60–100 s after an install) left no compiled code; boot 11:19 attach ran 7 s late and both mounts were LATE (likely also 12-05 11:23).
+
+### Update 2026-12-06 14:28 — map fades into the insets in its shader (00673ac5), on the car
+- The ea87d6ad overlay drew the insets over the map (owner saw their edges). Now ClusterMapRenderer draws the band's captured insets under the map (unit 2).
+- Installed 14:25:56 (push + pm install), self_compile 14:27:36. D3 screenshot 14:28 with WARN up and CarPlay live: map fades smoothly into the bottom inset, no edge over the map, no car gauge visible.
+- Still visible by design: the Minimalist bottom-right inset is slightly lighter than black where no map is.
+
+### Update 2026-12-06 14:35 — BACK presses before the warnings were read are applied (e472f3e9)
+
+Owner report, boot 13:53: car on, both cards (belt `{1,0,0,0,0}` + TPMS `{0,0,1,0}`) closed with BACK,
+then Impulse showed WARN. cluster-events-20261206: BeanInputService `keyevent_notify` at 19.24/19.38 s
+(press 1, before `input_listener_registered` 20.08 s) and 20.45/20.60 s (press 2, `cluster_input_key
+BACK` 20.62 s, dispatched with no D3 projector: first create failed 22.4 s `InvocationTargetException`,
+RETRY_1 at 28.5 s); warnings first read 28.37 s (`warning_state_changed` THEME_LOAD, 2 cards,
+dismissed=false); page finished 31.5 s.
+
+Change: `ServiceManager` keeps BACK press times (uptime < 3 min, max 10) until claimed;
+DISMISS_WARNING carries `keptForProjector`. IP2 `replayBootPressesIfDue` (from syncInitialWarnings,
+recomputeWarningState, and kept presses) waits for the belt key's value, claims once, closes one card per
+press top first (`ClusterWarningPolicy.bootPressDismissals`, presses ≤ 60 s old), logs
+`warning_boot_presses_replayed` (pressAgesMs, cardsShowing, closed, alarmList). Risk: a warning that
+started between the press and the first read would be closed too (60 s bound). Card order at first read
+is not known (all onsets equal), so with fewer presses than cards the wrong one may close.
+`BootPrestartTrace` keeps the ≤2 same-pid lines within 20 ms after a `keyevent_notify` line (the key code
+is on them) — diagnostic only; press 1 above would still be lost until we act on that.
+
+Validation: worktree hmask (HEAD 00673ac5 + these 6 files): assembleDebug + ClusterWarningPolicyTest 23,
+BootPrestartTraceTest 5, ClusterBackgroundSyncTest 10 pass. Not installed (owner: not yet). On the car,
+check the next boot for `warning_boot_presses_replayed` and the `boot_prestart_trace_line` after each
+keyevent_notify.

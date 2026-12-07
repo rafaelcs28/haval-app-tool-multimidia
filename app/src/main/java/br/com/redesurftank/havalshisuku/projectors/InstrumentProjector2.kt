@@ -305,6 +305,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     private val backgroundSyncListener = ClusterBackgroundSync.Listener {
         ensureUi {
             invalidateGlobalMaskCache()
+            // Rebuild off the main thread now; the mask on screen stays until the new one lands.
+            prewarmGlobalMask("D1_BACKGROUND")
             updateNativeMaskViews()
         }
     }
@@ -1563,7 +1565,10 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                             pushVirtualDisplayState(1)
                         }
                         ServiceManagerEventType.DISMISS_WARNING -> {
-                            dismissWarnings(args.firstOrNull() as? Long)
+                            dismissWarnings(
+                                    args.firstOrNull() as? Long,
+                                    args.getOrNull(1) as? Boolean ?: false
+                            )
                         }
                         ServiceManagerEventType.APP_GEOMETRY_CHANGED -> {
                             // Mask hole only. Do NOT syncSecondaryDisplayApps here:
@@ -1638,6 +1643,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         ClusterBackgroundSync.addListener(backgroundSyncListener)
         ServiceManager.getInstance().addServiceManagerEventListener(eventListener)
         br.com.redesurftank.havalshisuku.managers.DisplayAppLauncher.addTaskSnapshotListener(taskSnapshotListener)
+        // The theme page takes 1.2-8 s to finish; build the global mask meanwhile so both show together.
+        handler.post { prewarmGlobalMask("PROJECTOR_CREATE") }
         window?.setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
         window?.addFlags(
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
@@ -1699,6 +1706,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         tsrJob = null
         tpmsJob?.cancel()
         tpmsJob = null
+        refuelInfoJob?.cancel()
+        refuelInfoJob = null
         artworkEncodingJob?.cancel()
         artworkEncodingJob = null
         scope.cancel()
@@ -2687,6 +2696,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     private fun syncInitialWarnings() {
         val webView = this.webView ?: return
         restoreDismissalsIfDue()
+        replayBootPressesIfDue("THEME_LOAD")
 
         for (key in monitoredWarningKeys) {
             // Momentary alerts reach the theme from live telemetry only — never replayed
@@ -2716,6 +2726,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     private fun recomputeWarningState(reason: String, immediate: Boolean = false) {
         // Retried here because theme load can come before the car connection has any values.
         restoreDismissalsIfDue()
+        replayBootPressesIfDue(reason)
         refreshWarningCardTopAnchor()
         val hasCanWarning = unacknowledgedBadgeWarnings().isNotEmpty()
         val active = hasCanWarning || refuelInfoActive
@@ -3036,6 +3047,47 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         persistDismissals()
     }
 
+    /** Main thread. True once this projector took (or found taken) ServiceManager's early presses. */
+    private var bootPressesClaimed = false
+
+    /**
+     * Apply the BACK presses made before the warnings were known (ClusterWarningPolicy.
+     * bootPressDismissals), once. Waits for the car's warning values: judging before them
+     * would see no cards and drop the presses for good. True when a card was closed.
+     */
+    private fun replayBootPressesIfDue(reason: String): Boolean {
+        if (bootPressesClaimed) return false
+        if (currentWarningValue(CarConstants.CAR_BASIC_SEAT_BELT_WARNING.value) == null) return false
+        bootPressesClaimed = true
+        val presses = ServiceManager.getInstance().claimEarlyBackPresses() ?: return false
+        if (presses.isEmpty()) return false
+        val nowMs = System.currentTimeMillis()
+        val cardsTopFirst =
+                unacknowledgedBadgeWarnings().map { ClusterWarningPolicy.cardIdFor(it.first) }.distinct()
+        val closed = ClusterWarningPolicy.bootPressDismissals(presses, cardsTopFirst, nowMs)
+        val beltCard = ClusterWarningPolicy.cardIdFor(CarConstants.CAR_BASIC_SEAT_BELT_WARNING.value)
+        for (cardId in closed) {
+            if (cardId == beltCard) setBeltHeldByDoorCard(false, "BOOT_PRESS")
+            dismissedCards.add(cardId)
+            dismissedCardSnapshots[cardId] =
+                    ClusterWarningPolicy.cardKeysFor(cardId).associateWith {
+                        currentWarningValue(it) ?: ""
+                    }
+        }
+        if (closed.isNotEmpty()) persistDismissals()
+        logClusterPerfEvent(
+                "warning_boot_presses_replayed",
+                mapOf(
+                        "reason" to reason,
+                        "pressAgesMs" to presses.joinToString("/") { (nowMs - it).toString() },
+                        "cardsShowing" to cardsTopFirst.joinToString("/").ifEmpty { "none" },
+                        "closed" to closed.joinToString("/").ifEmpty { "none" },
+                        "alarmList" to alarmListForTrace()
+                )
+        )
+        return closed.isNotEmpty()
+    }
+
     private fun loadSavedDismissals(): List<ClusterWarningPolicy.SavedDismissal> {
         val raw =
                 preferences.getString(SharedPreferencesKeys.CLUSTER_WARNING_DISMISSED_CARDS.key, null)
@@ -3104,20 +3156,63 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     private var refuelInfoActive = false
     /** What the theme's label shows: RefuelReadyAlert.KIND_WARN or KIND_INFO. */
     private var warningKind = RefuelReadyAlert.KIND_WARN
-    private val refuelInfoExpired = Runnable { stopRefuelInfo("REFUEL_INFO_EXPIRED", immediate = false) }
+    /** Reads the unlock percentage while the refuel INFO is up; null otherwise. */
+    private var refuelInfoJob: Job? = null
 
+    /**
+     * Raises the INFO, then reads the unlock percentage every [RefuelReadyAlert.POLL_MS] until
+     * [RefuelReadyAlert.decide] says the car's popup has closed. Polling runs only for these few
+     * seconds, never in the background.
+     */
     private fun startRefuelInfo() {
         refuelInfoActive = true
-        handler.removeCallbacks(refuelInfoExpired)
-        handler.postDelayed(refuelInfoExpired, RefuelReadyAlert.INFO_MS)
+        refuelInfoJob?.cancel()
         logClusterPerfEvent("refuel_ready_info", mapOf("action" to "show"))
         recomputeWarningState("REFUEL_INFO")
+        refuelInfoJob =
+                scope.launch(Dispatchers.IO) {
+                    val startedAt = SystemClock.elapsedRealtime()
+                    var unlockedAt: Long? = null
+                    var anyReading = false
+                    while (isActive) {
+                        val percent =
+                                RefuelReadyAlert.parsePercent(
+                                        vehiclePropertyReader.readPropertyAsString(
+                                                RefuelReadyAlert.UNLOCK_PERCENT_PROPERTY_ID
+                                        )
+                                )
+                        val now = SystemClock.elapsedRealtime()
+                        if (percent != null) anyReading = true
+                        if (unlockedAt == null && percent != null && percent >= 100) {
+                            unlockedAt = now
+                            logClusterPerfEvent(
+                                    "refuel_ready_info",
+                                    mapOf("action" to "unlocked", "afterMs" to (now - startedAt))
+                            )
+                        }
+                        if (RefuelReadyAlert.decide(now - startedAt, unlockedAt?.let { now - it }, anyReading)) {
+                            val reason =
+                                    when {
+                                        unlockedAt != null -> "REFUEL_UNLOCKED"
+                                        anyReading -> "REFUEL_INFO_MAX"
+                                        else -> "REFUEL_INFO_NO_READING"
+                                    }
+                            // The car's popup is already gone by now: no extra hold-off.
+                            withContext(Dispatchers.Main.immediate) {
+                                stopRefuelInfo(reason, immediate = true)
+                            }
+                            break
+                        }
+                        delay(RefuelReadyAlert.POLL_MS)
+                    }
+                }
     }
 
     private fun stopRefuelInfo(reason: String, immediate: Boolean) {
         if (!refuelInfoActive) return
         refuelInfoActive = false
-        handler.removeCallbacks(refuelInfoExpired)
+        refuelInfoJob?.cancel()
+        refuelInfoJob = null
         logClusterPerfEvent("refuel_ready_info", mapOf("action" to "hide", "reason" to reason))
         recomputeWarningState(reason, immediate)
     }
@@ -4292,9 +4387,19 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
      */
     override fun dismissWarnings() = dismissWarnings(null)
 
-    /** [pressedAtMs]: wall-clock time of the steering BACK press, null when unknown (theme call). */
-    private fun dismissWarnings(pressedAtMs: Long?) {
+    /**
+     * [pressedAtMs]: wall-clock time of the steering BACK press, null when unknown (theme call).
+     * [keptForReplay]: ServiceManager also kept this press because the warnings were not known
+     * yet; it is applied with the other early presses by [replayBootPressesIfDue], not here.
+     */
+    private fun dismissWarnings(pressedAtMs: Long?, keptForReplay: Boolean = false) {
         ensureUi {
+            if (keptForReplay) {
+                if (replayBootPressesIfDue("DISMISS")) {
+                    recomputeWarningState("BOOT_PRESS_REPLAY", immediate = true)
+                }
+                return@ensureUi
+            }
             refreshWarningCardTopAnchor()
             val showing = unacknowledgedBadgeWarnings()
             if (showing.isEmpty() && refuelInfoActive) {
@@ -4603,6 +4708,14 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
 
         val cacheKey = buildGlobalMaskCacheKey(folderName)
         val base = obtainGlobalMaskBase(folderName, cacheKey, themeMgr)
+        if (base == null && globalMaskBuildKey == cacheKey) {
+            // The composite is being built off the main thread and calls back here when ready.
+            // Keep whatever mask is up (none on first load) rather than the per-mask fallback.
+            if (displayedGlobalMaskBitmap == null && globalMaskWaitStartedAtMs == 0L) {
+                globalMaskWaitStartedAtMs = SystemClock.elapsedRealtime()
+            }
+            return
+        }
         if (base != null) {
             val framed = applyDisplay3AppHoleToBase(base)
             val hole = display3AppRect?.let { android.graphics.Rect(it) }
@@ -4687,58 +4800,156 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     }
 
     /**
-     * Returns the cached wallpaper × d3_mask composite (no app hole), rebuilding only when
-     * the theme/background identity changes.
+     * Returns the cached wallpaper × d3_mask composite (no app hole), or null while it is being
+     * built. A missing or stale composite is built on [ClusterMaskComposer]'s thread, never on
+     * the caller's (it froze the cluster 0.4–1.4 s per build on the main thread); the build calls
+     * [updateNativeMaskViews] again when it lands. Null with no build pending means the
+     * composite cannot be made (no mask or no wallpaper): the per-mask path applies, as before.
      */
     private fun obtainGlobalMaskBase(
             folderName: String,
             cacheKey: String,
-            themeMgr: br.com.redesurftank.havalshisuku.managers.ThemeManager
+            themeMgr: br.com.redesurftank.havalshisuku.managers.ThemeManager,
+            reason: String = "UPDATE"
     ): android.graphics.Bitmap? {
         val cached = cachedGlobalMaskBase
         if (cached != null && !cached.isRecycled && cachedGlobalMaskKey == cacheKey) {
             return cached
         }
+        if (globalMaskFailedKey == cacheKey) return null
+        requestGlobalMaskBuild(folderName, cacheKey, themeMgr, reason)
+        return null
+    }
 
-        invalidateGlobalMaskCache()
+    /** Key of the composite being built off the main thread, null when none. Main thread. */
+    private var globalMaskBuildKey: String? = null
+    /** Bumped by every request and [invalidateGlobalMaskCache]; a build from an older one is dropped. */
+    private var globalMaskBuildGen = 0
+    /** Key whose build found no mask or wallpaper; cleared by [invalidateGlobalMaskCache]. */
+    private var globalMaskFailedKey: String? = null
+    /** When the theme was live with no mask up, waiting on a build; 0 when not waiting. */
+    private var globalMaskWaitStartedAtMs = 0L
 
-        val assetMaskBitmap: android.graphics.Bitmap? = try {
-            outerContext.assets.open("d3_mask.png").use { stream ->
-                android.graphics.BitmapFactory.decodeStream(stream)
-            }
-        } catch (e: Exception) {
-            null
+    private fun requestGlobalMaskBuild(
+            folderName: String,
+            cacheKey: String,
+            themeMgr: br.com.redesurftank.havalshisuku.managers.ThemeManager,
+            reason: String
+    ) {
+        if (globalMaskBuildKey == cacheKey) return
+        val gen = ++globalMaskBuildGen
+        globalMaskBuildKey = cacheKey
+        val requestedAt = SystemClock.elapsedRealtime()
+        ClusterMaskComposer.execute {
+            val result =
+                    try {
+                        composeGlobalMaskBase(folderName, themeMgr)
+                    } catch (e: Throwable) {
+                        ClusterMaskComposer.logFailure("compose", e)
+                        null
+                    }
+            val buildMs = SystemClock.elapsedRealtime() - requestedAt
+            handler.post { onGlobalMaskBuilt(gen, cacheKey, result, buildMs, reason) }
         }
+    }
 
-        val globalMaskFile = themeMgr.getThemeFile(folderName, "d3_mask.png")
-        val maskBitmap = assetMaskBitmap ?: if (globalMaskFile != null && globalMaskFile.exists()) {
-            android.graphics.BitmapFactory.decodeFile(globalMaskFile.absolutePath)
-        } else null
-
-        if (maskBitmap == null) return null
-
-        return try {
-            val bgBitmap = getBackgroundBitmap(folderName) ?: return null
-            val scaledBg = getCoverScaledBitmap(bgBitmap, 1920, 720)
-            val scaledMask = getCoverScaledBitmap(maskBitmap, 1920, 720)
-            val alphaMask = convertLuminanceToAlpha(scaledMask)
-
-            val result = android.graphics.Bitmap.createBitmap(1920, 720, android.graphics.Bitmap.Config.ARGB_8888)
-            val canvas = android.graphics.Canvas(result)
-            canvas.drawBitmap(scaledBg, 0f, 0f, null)
-
-            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
-            }
-            canvas.drawBitmap(alphaMask, 0f, 0f, paint)
-
+    private fun onGlobalMaskBuilt(
+            gen: Int,
+            cacheKey: String,
+            result: android.graphics.Bitmap?,
+            buildMs: Long,
+            reason: String
+    ) {
+        if (gen != globalMaskBuildGen) {
+            // Superseded (theme/wallpaper changed, or D1 repainted) while building.
+            if (result != null && !result.isRecycled) result.recycle()
+            return
+        }
+        invalidateGlobalMaskCache()
+        if (result != null) {
             cachedGlobalMaskBase = result
             cachedGlobalMaskKey = cacheKey
-            result
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to compose global d3_mask.png", e)
-            null
+        } else {
+            globalMaskFailedKey = cacheKey
         }
+        val waitedMs =
+                if (globalMaskWaitStartedAtMs > 0L) {
+                    SystemClock.elapsedRealtime() - globalMaskWaitStartedAtMs
+                } else 0L
+        globalMaskWaitStartedAtMs = 0L
+        logClusterPerfEvent(
+                "native_mask_built",
+                mapOf(
+                        "ok" to (result != null),
+                        "buildMs" to buildMs,
+                        "reason" to reason,
+                        "themeWaitedMs" to waitedMs,
+                        "themeLive" to isThemeLiveOnDisplay3()
+                )
+        )
+        if (::root.isInitialized) updateNativeMaskViews()
+    }
+
+    /** The composite itself; runs on [ClusterMaskComposer]'s thread. */
+    private fun composeGlobalMaskBase(
+            folderName: String,
+            themeMgr: br.com.redesurftank.havalshisuku.managers.ThemeManager
+    ): android.graphics.Bitmap? {
+        val alphaMask =
+                ClusterMaskComposer.bundledAlphaMask(outerContext) {
+                    getCoverScaledBitmap(it, ClusterMaskComposer.WIDTH, ClusterMaskComposer.HEIGHT)
+                }
+                        ?: run {
+                            // No bundled mask: the theme's own, which may carry alpha, so the
+                            // exact per-pixel conversion.
+                            val globalMaskFile = themeMgr.getThemeFile(folderName, "d3_mask.png")
+                            val maskBitmap =
+                                    if (globalMaskFile != null && globalMaskFile.exists()) {
+                                        android.graphics.BitmapFactory.decodeFile(globalMaskFile.absolutePath)
+                                    } else null
+                            maskBitmap?.let {
+                                convertLuminanceToAlpha(
+                                        getCoverScaledBitmap(it, ClusterMaskComposer.WIDTH, ClusterMaskComposer.HEIGHT)
+                                )
+                            }
+                        }
+                        ?: return null
+
+        val bgBitmap = getBackgroundBitmap(folderName) ?: return null
+        val scaledBg = getCoverScaledBitmap(bgBitmap, ClusterMaskComposer.WIDTH, ClusterMaskComposer.HEIGHT)
+
+        val result = android.graphics.Bitmap.createBitmap(
+                ClusterMaskComposer.WIDTH,
+                ClusterMaskComposer.HEIGHT,
+                android.graphics.Bitmap.Config.ARGB_8888
+        )
+        val canvas = android.graphics.Canvas(result)
+        canvas.drawBitmap(scaledBg, 0f, 0f, null)
+
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.DST_IN)
+        }
+        canvas.drawBitmap(alphaMask, 0f, 0f, paint)
+        return result
+    }
+
+    /**
+     * Start building the global mask now, so it is ready when the theme page finishes. Cheap
+     * on the main thread: reads the theme metadata and prefs, the build itself runs elsewhere.
+     */
+    private fun prewarmGlobalMask(reason: String) {
+        if (!VirtualClusterPreferences.isEnabled(preferences)) return
+        val customThemeDir = getActiveCustomThemeName()
+        val themeMgr = br.com.redesurftank.havalshisuku.managers.ThemeManager.getInstance(outerContext)
+        val metadata = activeThemeMetadata ?: if (customThemeDir.isNotEmpty()) {
+            themeMgr.getThemeMetadata(customThemeDir)
+        } else {
+            themeMgr.getEmbeddedDefaultTheme()
+        }
+        val config = metadata?.nativeMasks ?: return
+        if (!config.hasAnyActiveMask()) return
+        val folderName = metadata.folderName ?: customThemeDir
+        obtainGlobalMaskBase(folderName, buildGlobalMaskCacheKey(folderName), themeMgr, reason)
     }
 
     /** Copy [base] and CLEAR [display3AppRect], or return [base] itself when there is no hole. */
@@ -4842,6 +5053,9 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         val base = cachedGlobalMaskBase
         cachedGlobalMaskBase = null
         cachedGlobalMaskKey = null
+        globalMaskBuildGen++
+        globalMaskBuildKey = null
+        globalMaskFailedKey = null
         if (base != null && base !== displayedGlobalMaskBitmap && base !== maskCurtainBitmap &&
                 !base.isRecycled) {
             base.recycle()

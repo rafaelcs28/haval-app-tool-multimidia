@@ -456,6 +456,8 @@ object AaClusterVideoHost {
         }
         // As the TextureView path: the right fade only on card 0, the card-edge fade while the native card is up.
         renderer?.setLook(leftFade = true, rightFade = !nativeCardShown, edge = if (nativeCardShown) next.right else -1)
+        // The theme's insets under that fade, so the car's own gauges don't show through it.
+        MapInsetFade.apply(renderer, aboveRef?.get(), next, if (nativeCardShown) next.right else -1)
     }
 
     private class SurfaceCallback(private val owner: SurfaceView) : SurfaceHolder.Callback {
