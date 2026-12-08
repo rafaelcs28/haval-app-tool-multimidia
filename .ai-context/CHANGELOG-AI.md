@@ -1726,6 +1726,13 @@ provided an AR override and did not exercise the controller's Navigation path.
 - `InstrumentProjector2`: `refuelInfoJob` polls the % only while the INFO is up; ends with `immediate = true`; cancelled on BACK and teardown.
 - Docs: `refuel-ready-alert.md` updated with the % signal and a "future own notifications" section.
 
+## 2026-12-07 — AA map: retry a dropped or never-live D3 stream
+
+- AndroidAutoClusterController re-requests the CLUSTER stream when the Service leaves LIVE mid-route, when a stall restart does not come back, or when a request is not LIVE 10 s after delivery; 5 s/10 s first, backing off to once a minute while the map is still wanted (AaClusterStallPolicy.dropRetryDelayMs).
+- Durable `aa_cluster_state` (Service state + reason, demand inputs on a drop), `aa_cluster_drop_restart`, `aa_cluster_drop_resumed`.
+- Field cause: map stops 12-05..07 with AA still guiding and owning navigation; 12-06 18:20 never went live. Not the boot race.
+- Validated: AA cluster unit tests (60) + assembleDebug in a build worktree. Not yet tested on the car.
+
 ## 2026-12-06 — Map card-edge fade shows the insets, not the car gauges
 - MapInsetFade redraws the native masks over the AA/CarPlay map fade band (ea87d6ad). Tests 25/25 + assembleDebug in a clean export; not on the car yet.
 
@@ -1739,3 +1746,18 @@ provided an AR override and did not exercise the controller's Navigation path.
 - `CarPlayEarlyMount` + `carplay-early-mount.sh`: CarPlay patches + cluster helper bound at Impulse start, before the CarPlay processes; plan recorded by `ensureMounted`; CP_LATE/CP_RACE keep the reload path (de7eda1b).
 - Post-install self-compile no longer forces (`-f`): a reboot during it left no compiled code and delayed Impulse 7 s (boot 11:19, both mounts LATE).
 - Validation: unit tests (known 3 failures only); car boots 11:29 and owner's 13:53 with iPhone: CP_EARLY, no host reload, CarPlay and AA D3 maps live, no CarPlay restart.
+
+## 2026-12-07 — qcarcam direct-client probe (no app change)
+
+- Added `scripts/experimental/qcarcam-direct-probe/` (probe C source, bench script, README) and `docs/handoff/QCARCAM-DIRECT-PROBE-2026-12-07.md`.
+- Validated on the car (root telnet): ION and AHardwareBuffer buffers, 30.0 fps, 3 interleaved bench rounds; frames verified as images. No Gradle build (no app code touched).
+- Follow-up: added `gl_sample.c` (EGLImage test) and `nstest/` (namespace test); both run on the car, results in the report. Still no app code changed.
+
+## 2026-12-07 — In-Impulse direct camera path
+
+- Added `camera-native/` module (JNI `libimpulsecam.so` + `AisCamera`); AIDL `openDirect()`/`directBuffers()`.
+- `CameraFeedService` serves direct mode; `CameraSource` prefers it with durable-logged fallback; `GlFanout` samples EGLImage buffers.
+- Fixed ack-ordering bug found on the car (15 → 30 fps).
+- Validation: `:app:assembleDebug` OK (CarPlay npm tasks skipped); `:app:testDebugUnitTest` 1172 run, 11 failed, all unrelated (Windows `/bin/sh`, steering pinned hash); on-car harness 30.2 fps, correct image. Installed-app test not done.
+- 2026-12-08 on-car validation of the installed app: direct mode live; A/B 44.0% → 14.1% total CPU; fixed a durable-log key collision (cbd4445a, not yet installed).
+
