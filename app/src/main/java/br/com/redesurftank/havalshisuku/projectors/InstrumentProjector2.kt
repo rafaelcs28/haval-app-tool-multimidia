@@ -823,6 +823,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         val alpha = if (hidden) 0f else 1f
         root.alpha = alpha
         root.isVisible = visible && !hidden
+        // A SurfaceView ignores the root's alpha, and a hidden camera must not keep running.
+        ClusterCameraHost.setProjectorVisible(visible && !hidden)
         webView?.alpha = alpha
         webView?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
         if (nativeCardPassThroughActive != nativeCardPassThrough) {
@@ -1667,6 +1669,9 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         // cover the map, so the map needs no mask hole.
         AaClusterVideoHost.attachParent(root, above = nativeMaskContainer)
         CarPlayClusterVideoHost.attachParent(root, above = nativeMaskContainer)
+        ClusterCameraHost.attachParent(root, below = webView) { state ->
+            evaluateJsIfReady(webView, "control('clusterCameraState', '$state')")
+        }
         cardFrost = ClusterCardFrost(root, { webView }) {
             CarPlayClusterVideoHost.frostSource()
                 ?: AaClusterVideoHost.frostSource()
@@ -1728,6 +1733,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         cardFrost = null
         AaClusterVideoHost.detachParent()
         CarPlayClusterVideoHost.detachParent()
+        ClusterCameraHost.detachParent()
         if (TbtHostCard.sampleHandler === tbtSampleHandler) TbtHostCard.sampleHandler = null
         tbtHostCard.clear()
 
@@ -2287,6 +2293,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                                         super.onPageStarted(view, url, favicon)
                                         view?.let { markWebViewLoading(it, "PAGE_STARTED", url) }
                                         tbtHostCard.onPageStarted()
+                                        ClusterCameraHost.clearRequest()
                                     }
 
                                     override fun onReceivedError(
@@ -2786,6 +2793,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         CarPlayClusterVideoHost.setNativeCardShown(
                 currentCard == ClusterCardIds.NATIVE_CARD || (isWarningActive && !isWarningDismissed)
         )
+        ClusterCameraHost.setWarningShown(isWarningActive && !isWarningDismissed)
         // The CarPlay map's eligibility reads the same warning/card state; nothing re-checked it
         // when that state changed, so a dismissed warning never let the map in.
         CarPlayCleanMapCoordinator.inputsChanged()
@@ -4169,7 +4177,10 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     }
 
     override fun carMainScreenOff() {
-        ensureUi { root.visibility = View.INVISIBLE }
+        ensureUi {
+            root.visibility = View.INVISIBLE
+            ClusterCameraHost.setProjectorVisible(false)
+        }
     }
 
     override fun carMainScreenOn() {
@@ -4541,6 +4552,10 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
 
     override fun updateHeartbeat() {
         lastHeartbeatTime = System.currentTimeMillis()
+    }
+
+    override fun setClusterCamera(visible: Boolean, view: String, x: Int, y: Int, width: Int, height: Int) {
+        ClusterCameraHost.request(visible, view, x, y, width, height)
     }
 
     override fun refreshDisplayBounds() {
