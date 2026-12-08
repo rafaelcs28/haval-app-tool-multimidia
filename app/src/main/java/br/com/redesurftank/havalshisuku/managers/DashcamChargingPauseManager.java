@@ -22,6 +22,13 @@ public final class DashcamChargingPauseManager
     private static final String TAG = "DashcamChargePause";
     private static final long EVALUATION_DELAY_MS = 250L;
     private static final long RETRY_DELAY_MS = 30_000L;
+    /**
+     * Owner, 2026-12-08: parked and charging, the Novatek camera restarted recording by itself
+     * minutes (sometimes ~30 s) after a verified pause, and nothing re-checked it while the
+     * telemetry stayed still: it recorded ~3 h (09:41-12:31). While a rule asks for a pause, the
+     * camera is checked again every ENFORCE_DELAY_MS and stopped again if it restarted.
+     */
+    private static final long ENFORCE_DELAY_MS = 60_000L;
     private static final String SPEED_KEY = CarConstants.CAR_BASIC_VEHICLE_SPEED.getValue();
     private static final String CHARGING_KEY = CarConstants.CAR_EV_INFO_CHARGING_STATE.getValue();
     private static final String READY_KEY = CarConstants.CAR_BASIC_DRIVING_READY_STATE.getValue();
@@ -43,6 +50,7 @@ public final class DashcamChargingPauseManager
 
     private final Runnable evaluation = this::evaluate;
     private final Runnable retry;
+    private final Runnable enforce = this::refreshAndEvaluate;
 
     private void refreshAndEvaluate() {
         speedRaw = serviceManager.getUpdatedData(SPEED_KEY);
@@ -130,7 +138,15 @@ public final class DashcamChargingPauseManager
         if (handler == null) return;
         handler.removeCallbacks(evaluation);
         handler.removeCallbacks(retry);
+        handler.removeCallbacks(enforce);
         handler.postDelayed(evaluation, EVALUATION_DELAY_MS);
+    }
+
+    private void scheduleEnforce() {
+        Handler handler = worker;
+        if (handler == null) return;
+        handler.removeCallbacks(enforce);
+        handler.postDelayed(enforce, ENFORCE_DELAY_MS);
     }
 
     private void scheduleRetry() {
@@ -171,7 +187,11 @@ public final class DashcamChargingPauseManager
         } finally {
             DashcamHisiliconClient.CAMERA_LOCK.unlock();
         }
-        if (!completed) scheduleRetry();
+        if (!completed) {
+            scheduleRetry();
+        } else if (action == DashcamChargingPausePolicy.Action.PAUSE) {
+            scheduleEnforce();
+        }
     }
 
     private boolean pauseIfNeeded() {
@@ -189,6 +209,7 @@ public final class DashcamChargingPauseManager
             return failed("pause_blocked", "emergency_or_unknown");
         }
 
+        if (owned) log("camera_restarted", "hisilicon_recording_after_pause");
         if (!owned && !setPauseOwned(true)) {
             return failed("pause_ownership", "persist_failed");
         }
@@ -243,6 +264,7 @@ public final class DashcamChargingPauseManager
             log(owned ? "paused" : "manual_pause_preserved", "novatek_status_confirmed");
             return true;
         }
+        if (owned) log("camera_restarted", "novatek_recording_after_pause");
         if (!owned && !setPauseOwned(true)) return failed("novatek_pause_ownership", "persist_failed");
         DashcamHisiliconClient.Result<Boolean> command = novatek.setRecording(false);
         if (!command.isSuccess()) return failed("novatek_pause_command", command.getError());
