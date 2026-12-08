@@ -76,6 +76,7 @@ class ThemeManager private constructor(val context: Context) {
         )
 
         private const val BUNDLED_SPORT_RED_LITE_FOLDER = "SportRedLite"
+        private const val BUNDLED_THEMES_DIR = "bundled_themes"
 
         /** HttpURLConnection defaults to no timeout at all, so a stalled car connection
          *  would spin the refresh indicator forever with nothing shown to the user. */
@@ -344,8 +345,69 @@ class ThemeManager private constructor(val context: Context) {
             return false
         }
         ensureBundledSportRedLiteInstalled()
+        upgradeInstalledThemesFromBundle()
         sanitizeActiveThemeContract()
         return true
+    }
+
+    /**
+     * Owner, 2026-12-08: the theme update showed on the car but would not download. Newer packages of
+     * v1.0 themes ship inside the APK under assets/[BUNDLED_THEMES_DIR]/<folder>/. A theme the car
+     * already has is replaced when the bundled one is newer and passes the same contract/bridge
+     * checks as a download; a theme the car does not have is never added. Atomic, like a download.
+     */
+    private fun upgradeInstalledThemesFromBundle() {
+        val folders = runCatching { context.assets.list(BUNDLED_THEMES_DIR) }.getOrNull() ?: return
+        var activeReplaced = false
+        val active = themePrefs().getString(
+            br.com.redesurftank.havalshisuku.models.SharedPreferencesKeys.ACTIVE_CUSTOM_THEME.key, "") ?: ""
+        for (folder in folders) {
+            val destination = resolveThemeDirectory(folder) ?: continue
+            val installedXml = File(destination, "theme.xml")
+            if (!installedXml.isFile) continue
+            val installed = runCatching { installedXml.inputStream().use { parseThemeXml(it, folder, true) } }.getOrNull() ?: continue
+            val bundled = runCatching {
+                context.assets.open("$BUNDLED_THEMES_DIR/$folder/theme.xml").use { parseThemeXml(it, folder, true) }
+            }.getOrNull() ?: continue
+            if (!isNewerVersion(installed.version, bundled.version)) continue
+            if (!isContractCompatible(bundled.contractVersion) ||
+                !CompatTranslationLayer.isBridgeVersionSupported(bundled.minBridgeVersion)) continue
+            val staging = File(themesDir, ".staging-bundled-$folder-${System.nanoTime()}")
+            val backup = File(themesDir, ".backup-bundled-$folder-${System.nanoTime()}")
+            try {
+                if (!staging.mkdirs()) continue
+                val files = context.assets.list("$BUNDLED_THEMES_DIR/$folder") ?: continue
+                files.forEach { name ->
+                    context.assets.open("$BUNDLED_THEMES_DIR/$folder/$name").use { input ->
+                        FileOutputStream(File(staging, name)).use { output -> input.copyTo(output) }
+                    }
+                }
+                val main = File(staging, bundled.mainFile.ifBlank { "index.html" })
+                if (!main.isFile) continue
+                if (!destination.renameTo(backup)) continue
+                if (!staging.renameTo(destination)) {
+                    backup.renameTo(destination)
+                    continue
+                }
+                backup.deleteRecursively()
+                if (folder.equals(active, ignoreCase = true)) activeReplaced = true
+                ClusterPersistentEventLogger.log(
+                    "bundled_theme_upgraded",
+                    mapOf("folder" to folder, "from" to installed.version, "to" to bundled.version)
+                )
+            } catch (error: Exception) {
+                Log.e(TAG, "Unable to upgrade $folder from the bundled package", error)
+                if (!destination.exists() && backup.exists()) backup.renameTo(destination)
+            } finally {
+                if (staging.exists()) staging.deleteRecursively()
+            }
+        }
+        if (activeReplaced) {
+            themePrefs().edit().putLong(
+                br.com.redesurftank.havalshisuku.models.SharedPreferencesKeys.THEME_RELOAD_NONCE.key,
+                System.currentTimeMillis()
+            ).apply()
+        }
     }
 
     private fun ensureBundledSportRedLiteInstalled(): Boolean {
