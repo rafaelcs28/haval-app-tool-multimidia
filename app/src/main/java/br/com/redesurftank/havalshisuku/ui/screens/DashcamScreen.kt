@@ -205,7 +205,7 @@ fun DashcamTab() {
     }
     val saveStatus = remember { mutableStateMapOf<String, String>() }
     val stampStatus = remember { mutableStateMapOf<String, String>() }
-    var sharing by remember { mutableStateOf<File?>(null) }
+    var sharing by remember { mutableStateOf<List<File>?>(null) }
     var showSaved by remember { mutableStateOf(false) }
     var showMap by remember { mutableStateOf(false) }
 
@@ -350,7 +350,8 @@ fun DashcamTab() {
                 files = savedFiles,
                 freeBytes = store.directory().usableSpace,
                 onPlay = { playing = localSource(it) },
-                onShare = { sharing = it },
+                onShare = { sharing = listOf(it) },
+                onShareAll = { sharing = savedFiles.toList() },
                 onDelete = {
                     store.delete(it)
                     saveStatus.remove(it.name)
@@ -476,7 +477,7 @@ fun DashcamTab() {
             onClose = { playing = null }
         )
     }
-    sharing?.let { file -> ShareDialog(file = file, onClose = { sharing = null }) }
+    sharing?.let { files -> ShareDialog(files = files, onClose = { sharing = null }) }
 }
 
 private fun saveErrorText(error: String): String = when {
@@ -1472,6 +1473,7 @@ private fun SavedCard(
     freeBytes: Long,
     onPlay: (File) -> Unit,
     onShare: (File) -> Unit,
+    onShareAll: () -> Unit,
     onDelete: (File) -> Unit,
     stampStatus: Map<String, String> = emptyMap(),
     onStamp: (File) -> Unit = {}
@@ -1494,10 +1496,14 @@ private fun SavedCard(
             return@SectionCard
         }
         Text(
-            "\"Enviar ao celular\" mostra um QR code: conecte a central ao Wi-Fi de casa ou ao hotspot do celular e leia com a câmera do celular. Apague o que já enviou para liberar espaço na central.",
+            "\"Enviar ao celular\" mostra um QR code: com o celular no Wi-Fi do carro (ou na mesma rede Wi-Fi da central), leia com a câmera do celular. Apague o que já enviou para liberar espaço na central.",
             color = ImpTokens.TextMuted,
             fontSize = ImpulseTextSizes.BodyCompact
         )
+        if (files.size > 1) {
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onShareAll, colors = impButtonColors()) { Text("Enviar todos ao celular") }
+        }
         Spacer(Modifier.height(10.dp))
         files.forEach { file ->
             Row(
@@ -1536,40 +1542,49 @@ private fun SavedCard(
 }
 
 @Composable
-private fun ShareDialog(file: File, onClose: () -> Unit) {
+private fun ShareDialog(files: List<File>, onClose: () -> Unit) {
     val context = LocalContext.current
-    var link by remember(file) { mutableStateOf<DashcamShareServer.Link?>(null) }
-    LaunchedEffect(file) {
-        link = withContext(Dispatchers.IO) { DashcamShareServer.start(context, file) }
+    var share by remember(files) { mutableStateOf<DashcamShareServer.Share?>(null) }
+    LaunchedEffect(files) {
+        share = withContext(Dispatchers.IO) { DashcamShareServer.start(context, files) }
     }
-    DisposableEffect(file) {
+    DisposableEffect(files) {
         onDispose { DashcamShareServer.stop() }
     }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Enviar ao celular") },
         text = {
-            val current = link
+            val current = share
             when {
                 current == null -> Text("Preparando o link…")
                 current.error != null -> Text(
                     when (current.error) {
-                        "on_camera_wifi" -> "A central está no Wi-Fi da dashcam. Conecte-a ao Wi-Fi de casa ou ao hotspot do celular e tente de novo."
-                        "wifi_unavailable" -> "A central não está em nenhum Wi-Fi. Conecte-a ao Wi-Fi de casa ou ao hotspot do celular."
+                        "on_camera_wifi" -> "A central está no Wi-Fi da dashcam e o Wi-Fi do carro está desligado. Ligue o Wi-Fi do carro (ponto de acesso) ou conecte a central ao Wi-Fi de casa e tente de novo."
+                        "wifi_unavailable" -> "A central não está em nenhum Wi-Fi. Ligue o Wi-Fi do carro (ponto de acesso) ou conecte a central ao Wi-Fi de casa."
                         else -> "Não foi possível abrir o link (${current.error})."
                     }
                 )
                 else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        "No celular, na mesma rede Wi-Fi da central, leia o QR code com a câmera. O download começa no navegador.",
+                        "No celular, na mesma rede Wi-Fi indicada, leia o QR code com a câmera. Abre uma página com os vídeos para baixar.",
                         fontSize = ImpulseTextSizes.BodyCompact
                     )
                     Spacer(Modifier.height(12.dp))
-                    QrCode(current.url, 260.dp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                        current.links.forEach { link ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(link.label, fontSize = ImpulseTextSizes.BodyCompact, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(6.dp))
+                                QrCode(link.url, if (current.links.size > 1) 220.dp else 260.dp)
+                                Spacer(Modifier.height(6.dp))
+                                Text(link.url, fontSize = ImpulseTextSizes.BodyCompact, textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(10.dp))
-                    Text(current.url, fontSize = ImpulseTextSizes.BodyCompact, textAlign = TextAlign.Center)
                     Text(
-                        "${file.name} · ${formatBytes(file.length())} · link válido até " +
+                        "${current.count} vídeo${if (current.count == 1) "" else "s"} · ${formatBytes(current.bytes)} · link válido até " +
                             formatFetched(current.expiresAtMs).substringAfter(' '),
                         fontSize = ImpulseTextSizes.BodyCompact
                     )
