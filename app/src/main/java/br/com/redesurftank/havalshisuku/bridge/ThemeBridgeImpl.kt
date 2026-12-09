@@ -183,6 +183,12 @@ class ThemeBridgeImpl(private val context: IBridgeContext) {
         val activeTheme = activeCustomTheme.ifBlank { "Default" }
         val scopedKey = "theme_config_${activeTheme}_$safeKey"
         context.preferences.edit().putString(scopedKey, value.take(4096)).apply()
+        // The camera menu's choices, next to cluster_camera in the log: what the theme decided.
+        if (safeKey.startsWith("camera")) {
+            br.com.redesurftank.havalshisuku.diagnostics.ClusterPersistentEventLogger.log(
+                "cluster_camera", mapOf<String, Any>("kind" to "option", "key" to safeKey, "value" to value.take(32))
+            )
+        }
     }
 
     /**

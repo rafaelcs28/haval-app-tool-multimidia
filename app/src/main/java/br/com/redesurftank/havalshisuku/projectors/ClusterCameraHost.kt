@@ -120,6 +120,15 @@ object ClusterCameraHost {
     fun request(visible: Boolean, variant: String, x: Int, y: Int, width: Int, height: Int) = onMain {
         val next = if (visible) sanitize(variant, x, y, width, height) else null
         if (next != request) {
+            // A change while the camera stays on has no on/off event: without this the log cannot
+            // tell a request that never came from one that was not applied.
+            event(
+                "request",
+                "visible" to visible,
+                "variant" to (next?.variant ?: variant),
+                "rect" to (next?.rect?.toShortString() ?: "none"),
+                "running" to running
+            )
             request = next
             apply()
         }
@@ -193,6 +202,7 @@ object ClusterCameraHost {
             params.leftMargin = rect.left
             params.topMargin = rect.top
             surfaceView.layoutParams = params
+            if (running) event("moved", "rect" to rect.toShortString(), "variant" to wanted.variant)
         }
         if (handle != 0) {
             ImpulseStreams.fanout.setVariant(handle, wanted.variant)
