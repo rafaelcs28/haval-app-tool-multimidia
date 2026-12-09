@@ -5142,3 +5142,89 @@ interplay, warnings, the car's card and Ambas are not yet confirmed.
 The owner asked for the preview branch version + 0.0.1: `bobaoapae/preview` ships Minimalist 1.0.9,
 so this is 1.0.10 (it replaces the local 1.0.16/1.0.17 numbering). The car's copy still says 1.0.17
 and will not be offered 1.0.10 as an update; copy the files over when installing.
+
+### Second round, same day (after commit `f9db2c8d`)
+
+Uncommitted: `ClusterCameraHost.kt`, `GlFanout.kt`, `InstrumentProjector2.kt`,
+`AaClusterVideoHost.kt` (`NATIVE_CARD_LEFT` now internal), the Minimalist camera files and
+`night.style.css`, the check script, built theme and docs.
+
+To confirm on the car (none of it run there):
+- warning over a centred camera: crop at x=1498, fade into the native masks, no seam;
+- the camera surface is now translucent (needed for that fade): check the picture looks as before;
+- right camera over a running AA/CarPlay map (layer order is from code reading only);
+- readability of the speed and menu with the new side bars; "Ambas" keeps a shorter left fade so
+  the top view stays visible.
+
+### Second round installed on the car — 2026-12-08 09:11
+
+Debug APK (v10 `f9db2c8d` + the uncommitted second round) via `adb push` + `pm install -r -t`;
+Minimalist 1.0.10 copied into `files/themes/minimalist` (previous files kept as `*.bak-camera-r1`).
+
+Seen on the car: camera live in direct mode, centred "Principal" with the side bars (one screenshot);
+the owner switched card 0 <-> 1 with the wheel and the camera went 1498 px + fade <-> 1920 px each
+time (logs only, no picture of the faded edge); LEFT/RIGHT keys still delivered after the install.
+
+Not checked: warning crop, right camera over a map, popup position, "Ambas". The car went out of
+reach about 09:13 (PC back on the home Wi-Fi).
+- `cmd package compile -m speed -f` answered Success but dumpsys still said `quicken`: recheck and
+  recompile on the next connection (boot-time AA mount is sensitive to slow starts).
+- With "Sobrepor mapa = Sim" the AA cluster stream was still `streaming=true` (no map shown on D3 and
+  no theme `setAaClusterMapEnabled` call seen in logcat). Who asked for it: A confirmar.
+
+### Camera sizing, 2026-12-08 evening (uncommitted; app on the car, theme not)
+
+Replaces the "match width, crop top and bottom" rule for the centred camera (owner). The theme asks
+for the picture's own rectangle: centred 360° 700x720, Principal 1056x720, Ambas 1756x720; right
+1360..1920 x 95..660. `ClusterCameraHost` treats a centred rectangle as full screen.
+To confirm on the car: the warning / card-0 fade in this new form (`GlFanout.setEdgeFade`).
+Shared checkout note: `BottomBarService.kt` / `BottomBarBootReceiver.kt` had another session's edits;
+leave them out of camera commits and camera APKs.
+
+At 21:33 another session installed a build of this checkout, which already holds these app changes
+(installed APK md5 = the checkout's 21:32 APK). The Minimalist theme on the car is still the 09:11
+one: with that pair the centred camera has a hard edge on card 0 and is hidden during warnings,
+until the new theme is copied. Unit tests not rerun after this round.
+
+~21:42: new theme copied to the car (md5 e617bd26..., 1.0.10; backups `*.bak-camera-r2`), Impulse
+restarted; camera live, owner testing with the wheel.
+
+### Soft edges for the side camera, 2026-12-08 night (uncommitted, not on the car)
+
+Owner: on Direita, no black filling around the camera; the picture itself dissolves on the curve of
+the theme's side mask. `ClusterCameraHost` + `GlFanout.setFade` (was `setEdgeFade`): a non-centred
+rectangle gets a left fade (45 % of its width) and 48 px top/bottom, to transparent; the native
+masks under it are drawn back. Theme: ramp, black above/below and the CSS fades are gone for
+Direita; Centro unchanged. Needs app **and** theme together (new theme on the old app = hard edges).
+To confirm on the car: the look over wallpaper and over a running map.
+Note for car screenshots: `screencap -d 4` has no wallpaper (transparent comes out black) and its
+PNG is opaque, so it cannot be overlaid on `-d 1`.
+
+21:55 app (md5 7f950b69...) and theme installed. Owner on the car: the right-hand black fade was
+missing (the theme had switched `.mask-panel.right` off). 22:00 theme-only fix (md5 9ec3a431...,
+backup `app.html.bak-camera-r4`): the right panel stays, thinned by a canvas-made CSS mask exactly
+where the app lets the picture through (`SIDE_FADE_*` in cameraLogic.js must match
+`ClusterCameraHost`; the check script asserts it). "OK para config" now hides after 5 s.
+After the restart the camera was live. Owner confirmed on the car: the right side looks right.
+Still to see: the warning / card-0 fade over the full-screen camera, and the side camera over a
+running map. Rounds two to four are committed together on v10 (the "uncommitted" notes above are
+how they stood at the time).
+
+## Camera detection + night enhancement probe — 2026-12-08 (probe only)
+
+Report: `DOCS/handoff/CAMERA-DETECTION-PROBE-2026-12-08.md`; code `scripts/experimental/camera-detection-probe/`
+(force-added; the folder is gitignored). No app code changed, nothing installed.
+
+- Real-time detection works with **YOLOv8n 320 on the TFLite GPU delegate**: 16–17 ms per frame,
+  ~18–20 % of one core at 10 Hz. Cars found reliably; a partly hidden person ~10 m away scored 0.30–0.39.
+- Not usable: NNAPI (no vendor driver), YOLO11n on the GPU (wrong output, TFLite 2.16.1), anything at 416 on the GPU
+  (hangs in `hab_msg_dequeue` after 3–16 frames), Mirage for live boxes (1.1–1.9 s per frame; fine as a scene describer).
+- Night: a tone-curve LUT (0.2 ms build, per-pixel step in the shader) is as good as Zero-DCE++ (22 ms CNN at 87x60) on these frames.
+- Night frames are cluster screenshots (`screencap -d 4`), not raw qcarcam frames: Impulse's camera stream was open all evening.
+- Risks: Ultralytics weights are AGPL-3.0 (A confirmar); the 416 hang may affect other GPU clients (A confirmar);
+  GPU contention with the WebView cluster not measured.
+- Next: people/animals behind the car (day and night) with the camera free; GL readback → detector → shader overlay
+  prototype in GlFanout per the report's recommendation.
+- Car state: `/data/local/tmp/detp/` (~140 MB of probe binaries, models and frames); `/data/local/tmp/det/` deleted.
+- Commands: `tfl_detect` / `benchmark_model` / `mirage_probe` / `zdce_bench` on stored frames; `qcarcam_probe -n 3 -d`
+  only at 07:51 with the camera idle. No Gradle build, no unit tests (no app code touched).
