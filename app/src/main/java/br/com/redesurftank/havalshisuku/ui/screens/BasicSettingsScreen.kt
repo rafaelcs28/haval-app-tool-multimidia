@@ -972,6 +972,7 @@ fun BasicSettingsTab() {
         var mobileControlEnabled by remember { mutableStateOf(mdm.isControlEnabled()) }
         var mobileManualBlock by remember { mutableStateOf(mdm.isManualBlock()) }
         var mobileAutoblock by remember { mutableStateOf(mdm.isAutoblockEnabled()) }
+        var mobileAutoblockProgressive by remember { mutableStateOf(mdm.isAutoblockProgressive()) }
         var mobileBlockOnWifi by remember { mutableStateOf(mdm.isBlockOnWifi()) }
         var mobileBlockOnProjection by remember { mutableStateOf(mdm.isBlockOnProjection()) }
         var mobileDataCycleDay by remember {
@@ -1197,6 +1198,30 @@ fun BasicSettingsTab() {
                                                         valueRange = 0.5f..8f,
                                                         steps = 14
                                                 )
+                                                Row(
+                                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                        Text("Liberar aos poucos durante o mês", color = AppColors.TextPrimary, fontSize = ImpulseTextSizes.Label, modifier = Modifier.weight(1f))
+                                                        Switch(
+                                                                checked = mobileAutoblockProgressive,
+                                                                onCheckedChange = { mobileAutoblockProgressive = it; mdm.setAutoblockProgressive(it) }
+                                                        )
+                                                }
+                                                if (mobileAutoblockProgressive) {
+                                                        val cycleDays = remember(mobileDataCycleDay, mobileDataUsedMb) { mdm.getCycleLengthDays(System.currentTimeMillis()) }
+                                                        val perDayMb = mobileDataAutoblockCapMb / cycleDays
+                                                        val todayMb = remember(mobileDataAutoblockCapMb, mobileDataCycleDay, mobileDataUsedMb) { mdm.getAutoblockThresholdMb() }
+                                                        Text(
+                                                                String.format(
+                                                                        "Cada dia do ciclo libera mais %d MB (teto ÷ %d dias deste ciclo); o que sobra acumula. Hoje: até %d MB — faltam %d MB.",
+                                                                        perDayMb, cycleDays, todayMb, (todayMb - mobileDataUsedMb).coerceAtLeast(0L)
+                                                                ),
+                                                                color = AppColors.TextSecondary, fontSize = ImpulseTextSizes.BodyCompact
+                                                        )
+                                                } else {
+                                                        Text("Desligado: vale o teto inteiro desde o primeiro dia.", color = AppColors.TextSecondary, fontSize = ImpulseTextSizes.BodyCompact)
+                                                }
                                                 Text("Zera a contagem no dia $mobileDataCycleDay do mês", color = AppColors.TextSecondary, fontSize = ImpulseTextSizes.BodyCompact)
                                                 Slider(
                                                         value = mobileDataCycleDay.toFloat(),

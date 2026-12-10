@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object MobileDataManager {
     private const val TAG = "MobileDataManager"
     private const val MB = 1024L * 1024L
+    private const val DAY_MS = 24L * 60L * 60L * 1000L
 
     internal enum class OwnedBlockAction { NONE, DISABLE, ENABLE }
 
@@ -78,6 +79,17 @@ object MobileDataManager {
     fun isAutoblockEnabled(): Boolean =
             prefs().getBoolean(SharedPreferencesKeys.MOBILE_DATA_AUTOBLOCK.key, false)
     fun setAutoblockEnabled(b: Boolean) = setRule(SharedPreferencesKeys.MOBILE_DATA_AUTOBLOCK.key, b)
+
+    /**
+     * (b') Teto liberado aos poucos: uma fração igual do teto por dia do ciclo, acumulada.
+     * Desligado por padrão. Dono, 2026-12-10: com 3 GB no mês, o dia 1 começa com ~100 MB, o dia 2
+     * passa a ~200 MB e assim por diante, sem precisar mexer no teto à mão; num mês de 31 dias o
+     * teto não pode acabar no dia 30, então a divisão é pelos dias reais do ciclo.
+     */
+    fun isAutoblockProgressive(): Boolean =
+            prefs().getBoolean(SharedPreferencesKeys.MOBILE_DATA_AUTOBLOCK_PROGRESSIVE.key, false)
+    fun setAutoblockProgressive(b: Boolean) =
+            setRule(SharedPreferencesKeys.MOBILE_DATA_AUTOBLOCK_PROGRESSIVE.key, b)
 
     /** (c) Bloquear quando conectado ao WiFi. */
     fun isBlockOnWifi(): Boolean =
@@ -120,7 +132,7 @@ object MobileDataManager {
         if (isManualBlock()) return "manual"
         if (isAutoblockEnabled() &&
                 getMobileUsedMbThisCycle(context, System.currentTimeMillis()) >= getAutoblockThresholdMb())
-            return "consumo"
+            return if (isAutoblockProgressive()) "consumo do dia" else "consumo"
         if (isBlockOnWifi() && isWifiConnected(context)) return "WiFi"
         if (isBlockOnProjection() && isProjectionActive()) return "AA/CarPlay"
         return null
@@ -365,7 +377,39 @@ object MobileDataManager {
      * Limiar do auto-bloqueio = teto absoluto da tela. NÃO é % da linha: o eSIM fica no TBOX e a
      * multimídia é só um dos consumidores (via vlan13); a fatura inclui o TBOX, que a tela não mede.
      */
-    fun getAutoblockThresholdMb(): Int = getAutoblockCapMb()
+    fun getAutoblockThresholdMb(nowMillis: Long = System.currentTimeMillis()): Int =
+            if (isAutoblockProgressive())
+                progressiveThresholdMb(
+                    getAutoblockCapMb(), getCycleStartMillis(nowMillis), nowMillis, getCycleLengthDays(nowMillis)
+                )
+            else getAutoblockCapMb()
+
+    /** Quantos dias tem o ciclo atual (28 a 31), do dia de renovação até a véspera do próximo. */
+    fun getCycleLengthDays(nowMillis: Long): Int {
+        val start = getCycleStartMillis(nowMillis)
+        val cal = Calendar.getInstance()
+        cal.timeInMillis = start
+        cal.set(Calendar.DAY_OF_MONTH, 1)
+        cal.add(Calendar.MONTH, 1)
+        cal.set(Calendar.DAY_OF_MONTH, minOf(getCycleDay(), cal.getActualMaximum(Calendar.DAY_OF_MONTH)))
+        // Meio-dia de folga: uma virada de horário de verão não muda a contagem.
+        return ((cal.timeInMillis - start + DAY_MS / 2) / DAY_MS).toInt().coerceIn(28, 31)
+    }
+
+    /** Dia do ciclo, começando em 1 no dia de renovação. */
+    internal fun cycleDayNumber(cycleStartMillis: Long, nowMillis: Long): Int =
+            ((nowMillis - cycleStartMillis).coerceAtLeast(0L) / DAY_MS).toInt() + 1
+
+    /**
+     * Teto do dia no modo progressivo: cada dia do ciclo libera teto ÷ [cycleDays] e o que não foi
+     * gasto continua valendo. O teto inteiro só fica disponível no último dia do ciclo, tenha ele
+     * 28, 30 ou 31 dias; nunca passa do teto.
+     */
+    internal fun progressiveThresholdMb(capMb: Int, cycleStartMillis: Long, nowMillis: Long, cycleDays: Int): Int {
+        val days = cycleDays.coerceAtLeast(1)
+        val day = cycleDayNumber(cycleStartMillis, nowMillis).coerceAtMost(days)
+        return (capMb.coerceAtLeast(0).toLong() * day / days).toInt()
+    }
 
     /** Altera o teto do auto-bloqueio (MB) — reavalia na hora e avisa o EcoTrip. Pro comando remoto. */
     fun setAutoblockCapMb(mb: Int) {
