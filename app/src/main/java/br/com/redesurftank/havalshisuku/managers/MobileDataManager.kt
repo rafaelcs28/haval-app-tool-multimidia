@@ -44,6 +44,10 @@ object MobileDataManager {
     private const val TAG = "MobileDataManager"
     private const val MB = 1024L * 1024L
     private const val DAY_MS = 24L * 60L * 60L * 1000L
+    const val DEFAULT_PLAN_MB = 3000
+    const val MIN_PLAN_MB = 500
+    const val MAX_PLAN_MB = 10000
+    const val PLAN_STEP_MB = 500
 
     internal enum class OwnedBlockAction { NONE, DISABLE, ENABLE }
 
@@ -380,7 +384,7 @@ object MobileDataManager {
     fun getAutoblockThresholdMb(nowMillis: Long = System.currentTimeMillis()): Int =
             if (isAutoblockProgressive())
                 progressiveThresholdMb(
-                    getAutoblockCapMb(), getCycleStartMillis(nowMillis), nowMillis, getCycleLengthDays(nowMillis)
+                    getPlanMb(), getCycleStartMillis(nowMillis), nowMillis, getCycleLengthDays(nowMillis)
                 )
             else getAutoblockCapMb()
 
@@ -395,6 +399,19 @@ object MobileDataManager {
         // Meio-dia de folga: uma virada de horário de verão não muda a contagem.
         return ((cal.timeInMillis - start + DAY_MS / 2) / DAY_MS).toInt().coerceIn(28, 31)
     }
+
+    /** Plano de dados do carro (MB) que a liberação diária divide pelos dias do ciclo (default 3.000). */
+    fun getPlanMb(): Int =
+            prefs().getInt(SharedPreferencesKeys.MOBILE_DATA_PLAN_MB.key, DEFAULT_PLAN_MB).coerceIn(MIN_PLAN_MB, MAX_PLAN_MB)
+
+    fun setPlanMb(mb: Int) {
+        prefs().edit().putInt(SharedPreferencesKeys.MOBILE_DATA_PLAN_MB.key, mb.coerceIn(MIN_PLAN_MB, MAX_PLAN_MB)).apply()
+        recomputeAndApply(App.getContext())
+        ConnectivityStatusManager.notifyChanged(App.getContext())
+    }
+
+    /** O total do ciclo que vale agora: o plano na liberação diária, senão o teto. */
+    fun getCycleLimitMb(): Int = if (isAutoblockProgressive()) getPlanMb() else getAutoblockCapMb()
 
     /** Dia do ciclo, começando em 1 no dia de renovação. */
     internal fun cycleDayNumber(cycleStartMillis: Long, nowMillis: Long): Int =

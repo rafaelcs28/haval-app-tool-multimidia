@@ -973,6 +973,7 @@ fun BasicSettingsTab() {
         var mobileManualBlock by remember { mutableStateOf(mdm.isManualBlock()) }
         var mobileAutoblock by remember { mutableStateOf(mdm.isAutoblockEnabled()) }
         var mobileAutoblockProgressive by remember { mutableStateOf(mdm.isAutoblockProgressive()) }
+        var mobileDataPlanMb by remember { mutableIntStateOf(mdm.getPlanMb()) }
         var mobileBlockOnWifi by remember { mutableStateOf(mdm.isBlockOnWifi()) }
         var mobileBlockOnProjection by remember { mutableStateOf(mdm.isBlockOnProjection()) }
         var mobileDataCycleDay by remember {
@@ -1182,6 +1183,7 @@ fun BasicSettingsTab() {
                                                 val usedGb = mobileDataUsedMb / 1024f
                                                 val capGb = mobileDataAutoblockCapMb / 1024f
                                                 val remainingGb = (capGb - usedGb).coerceAtLeast(0f)
+                                                if (!mobileAutoblockProgressive) {
                                                 Text(
                                                         String.format("Bloquear ao passar de %.1f GB — faltam %.2f GB", capGb, remainingGb),
                                                         color = AppColors.TextSecondary, fontSize = ImpulseTextSizes.BodyCompact, modifier = Modifier.padding(top = 2.dp)
@@ -1198,6 +1200,7 @@ fun BasicSettingsTab() {
                                                         valueRange = 0.5f..8f,
                                                         steps = 14
                                                 )
+                                                }
                                                 Row(
                                                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                                                         verticalAlignment = Alignment.CenterVertically
@@ -1210,11 +1213,32 @@ fun BasicSettingsTab() {
                                                 }
                                                 if (mobileAutoblockProgressive) {
                                                         val cycleDays = remember(mobileDataCycleDay, mobileDataUsedMb) { mdm.getCycleLengthDays(System.currentTimeMillis()) }
-                                                        val perDayMb = mobileDataAutoblockCapMb / cycleDays
-                                                        val todayMb = remember(mobileDataAutoblockCapMb, mobileDataCycleDay, mobileDataUsedMb) { mdm.getAutoblockThresholdMb() }
+                                                        val perDayMb = mobileDataPlanMb / cycleDays
+                                                        val todayMb = remember(mobileDataPlanMb, mobileDataCycleDay, mobileDataUsedMb) {
+                                                                mdm.progressiveThresholdMb(
+                                                                        mobileDataPlanMb,
+                                                                        mdm.getCycleStartMillis(System.currentTimeMillis()),
+                                                                        System.currentTimeMillis(),
+                                                                        cycleDays
+                                                                )
+                                                        }
+                                                        Text(
+                                                                String.format(java.util.Locale("pt", "BR"), "Plano do carro: %,d MB no mês", mobileDataPlanMb),
+                                                                color = AppColors.TextPrimary, fontSize = ImpulseTextSizes.BodyCompact, modifier = Modifier.padding(top = 2.dp)
+                                                        )
+                                                        Slider(
+                                                                value = mobileDataPlanMb.toFloat(),
+                                                                onValueChange = {
+                                                                        val step = mdm.PLAN_STEP_MB
+                                                                        mobileDataPlanMb = (Math.round(it / step) * step).coerceIn(mdm.MIN_PLAN_MB, mdm.MAX_PLAN_MB)
+                                                                },
+                                                                onValueChangeFinished = { mdm.setPlanMb(mobileDataPlanMb) },
+                                                                valueRange = mdm.MIN_PLAN_MB.toFloat()..mdm.MAX_PLAN_MB.toFloat(),
+                                                                steps = (mdm.MAX_PLAN_MB - mdm.MIN_PLAN_MB) / mdm.PLAN_STEP_MB - 1
+                                                        )
                                                         Text(
                                                                 String.format(
-                                                                        "Cada dia do ciclo libera mais %d MB (teto ÷ %d dias deste ciclo); o que sobra acumula. Hoje: até %d MB — faltam %d MB.",
+                                                                        "Cada dia do ciclo libera mais %d MB (plano ÷ %d dias deste ciclo); o que sobra acumula. Hoje: até %d MB — faltam %d MB.",
                                                                         perDayMb, cycleDays, todayMb, (todayMb - mobileDataUsedMb).coerceAtLeast(0L)
                                                                 ),
                                                                 color = AppColors.TextSecondary, fontSize = ImpulseTextSizes.BodyCompact

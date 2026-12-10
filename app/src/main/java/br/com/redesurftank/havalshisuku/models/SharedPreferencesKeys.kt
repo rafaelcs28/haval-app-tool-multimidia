@@ -637,6 +637,7 @@ enum class SharedPreferencesKeys(val key: String, val description: String) {
     BLOCK_CAR_MOBILE_DATA("blockCarMobileData", "Bloquear dados móveis do carro (usar só WiFi/Starlink)"),
     MOBILE_DATA_AUTOBLOCK("mobileDataAutoblock", "Bloquear dados móveis automaticamente perto do limite"),
     MOBILE_DATA_AUTOBLOCK_CAP_MB("mobileDataAutoblockCapMb", "Teto de dados da multimídia p/ auto-bloqueio (MB)"),
+    MOBILE_DATA_PLAN_MB("mobileDataPlanMb", "Tamanho do plano de dados do carro (MB), para a liberação diária"),
     MOBILE_DATA_AUTOBLOCK_PROGRESSIVE(
             "mobileDataAutoblockProgressive",
             "Liberar o teto de dados aos poucos, uma fração por dia do ciclo (padrão desligado)"

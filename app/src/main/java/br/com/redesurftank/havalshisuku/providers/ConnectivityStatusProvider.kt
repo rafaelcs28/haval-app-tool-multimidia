@@ -83,7 +83,7 @@ class ConnectivityStatusProvider : ContentProvider() {
                 if (MobileDataManager.isManualBlock()) 1 else 0,
                 if (MobileDataManager.isBlockOnWifi()) 1 else 0,
                 if (MobileDataManager.isAutoblockEnabled()) 1 else 0,
-                MobileDataManager.getAutoblockCapMb(),
+                MobileDataManager.getCycleLimitMb(),
                 MobileDataManager.getCycleDay(),
                 MobileDataManager.getMobileUsedMbThisCycle(ctx, System.currentTimeMillis()).toInt(),
                 when (MobileDataManager.isBlockEnforced()) { true -> 1; false -> 0; null -> -1 },
@@ -239,7 +239,7 @@ class ConnectivityStatusProvider : ContentProvider() {
         res.putBoolean("mobileBlockOnWifi", MobileDataManager.isBlockOnWifi())
         res.putBoolean("mobileBlockOnProjection", MobileDataManager.isBlockOnProjection())
         res.putBoolean("mobileAutoblock", MobileDataManager.isAutoblockEnabled())
-        res.putInt("mobileLimitMb", MobileDataManager.getAutoblockCapMb())
+        res.putInt("mobileLimitMb", MobileDataManager.getCycleLimitMb())
         res.putInt("mobileCycleDay", MobileDataManager.getCycleDay())
         val reason = MobileDataManager.blockReason(ctx)
         res.putString("mobileBlockReason", reason)
