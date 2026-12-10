@@ -395,6 +395,7 @@ function initializeLayout() {
             maskComponent?.background.appendChild(cameraScreen.backdrop);
             appContainer.querySelector('.dashboard-info-container')?.appendChild(cameraScreen.element);
             menuWrapper?.appendChild(cameraScreen.menu);
+            appContainer.querySelector('.dashboard-info-container')?.appendChild(cameraScreen.compact);
         }
     } catch (e) {
         console.error('[Error] Failed to create camera screen:', e);
@@ -1102,6 +1103,8 @@ function handleSteeringWheelKey(keyName) {
                 return;
             }
             if (screen === 'main_menu' && get('menuFocusArea') === 'sub') {
+                // The camera's "Avançado" popup steps back to its main list first.
+                if (get('focusedMenuItem') === CAMERA_MENU_ID && cameraScreen?.handleBack()) return;
                 setState('menuFocusArea', 'main');
             } else if (screen !== 'main_menu' && screen !== 'aircon') {
                 setState('screen', 'main_menu');
@@ -1116,6 +1119,13 @@ function handleSteeringWheelKey(keyName) {
         }
     } catch (e) {
         console.error('[Error] Bridge onKeyEvent failed:', e);
+    } finally {
+        // Each key reaches this handler twice (window.onKeyEvent and bridge.subscribeKeys, a
+        // few microseconds apart). The debounce above absorbs the copy, but only if the first
+        // call finished inside KEY_DEBOUNCE_MS: a key that does heavy work (camera position
+        // redraws the side shade) took longer, the copy got through and undid the change. So
+        // the window also starts when handling ends.
+        lastKeyTimeMs = Date.now();
     }
 }
 window.onKeyEvent = handleSteeringWheelKey;
@@ -1376,6 +1386,17 @@ async function initMinimalistBridge() {
         setState('navigationDirections', parseNavigationDirections(bridge.getCarData(KEYS.APP_NAVIGATION_DIRECTIONS)));
         setState('radarAlert', parseNavigationDirections(bridge.getCarData(KEYS.APP_NAVIGATION_RADAR)));
     }
+
+    // The camera's compact turn-by-turn line (Direções = Compacto) needs the directions. A theme
+    // that draws its own card has them already; with the host's card they are asked for only
+    // when that choice is first used, so nobody else pays for a feed it does not show.
+    cameraScreen?.onDirectionsWanted(() => {
+        if (!hostTurnByTurn) return;
+        bridge.subscribe([KEYS.APP_NAVIGATION_DIRECTIONS], (key, value) => {
+            setState('navigationDirections', parseNavigationDirections(value));
+        });
+        setState('navigationDirections', parseNavigationDirections(bridge.getCarData(KEYS.APP_NAVIGATION_DIRECTIONS)));
+    });
 
     // Seed One-Pedal / HEV reserve from the live cache so the first paint matches
     // the car even before card-entry control() or a subscribe echo arrives.

@@ -5156,6 +5156,34 @@ To confirm on the car (none of it run there):
 - readability of the speed and menu with the new side bars; "Ambas" keeps a shorter left fade so
   the top view stays visible.
 
+### Posição Centro → Direita did nothing on the car — 2026-12-09 (fixed, theme only)
+
+Cause: `handleSteeringWheelKey` runs twice per wheel key (`window.onKeyEvent` plus
+`bridge.subscribeKeys`); its 50 ms debounce drops the copy only if the first run ends in time. The new
+side-shade canvases made that run take longer on the car, so the copy toggled the position straight
+back (car log: side rect, then the centred rect 76–250 ms later, on every ENTER). Fix in
+`minimalist/src/core/main.js`: the debounce window also starts when handling ends (`finally`);
+`cameraScreen.js` keeps drawn shade masks in a Map. Reproduced in the simulator with a 150 ms
+`toDataURL` and each key sent twice; after the fix each ENTER toggles once. Built theme md5
+`0b67083edc9c32351243326cdcc6abf0` copied to the car (previous kept `app.html.bak-camera-r5`), Impulse
+restarted once. Not yet confirmed by the owner pressing the keys. Risk: none outside Minimalist key
+handling (debounce is only longer by the handling time).
+
+### Camera tweaks from the owner — 2026-12-09 (theme only, on the car, not committed)
+
+- No "Iniciando câmera…" text: the picture appears when the host reports `live` ("Câmera indisponível" stays).
+- "Câmera oculta pelo mapa" fades after 4 s (once per appearance).
+- New option "Direções" (after "Sobrepor mapa", enabled only for Centro + Sobrepor mapa = Sim): `ocultar`
+  (default) hides the host's TBT card while the camera covers the map (`html.camera-tbt-off` hides
+  `#impulse-tbt-host` and the theme's own `.dashboard-tbt-strip`), `compacto` shows a one-line TBT at the top
+  (`camera/compactTbt.js`, theme-drawn, subscribes to `app.navigation.directions` only when first wanted),
+  `padrao` leaves the card alone. No bridge, contract or Kotlin change.
+- Map no longer stops when merely selecting "Câmera" with Sobrepor mapa = Sim: `blocksMap` is true only
+  while the camera is pinned (Sempre visível = Sim). The slow return of the map came from that stop
+  (AA/CarPlay slot restart). Unpinning still restarts the map; blocking nothing at all would be a one-line change.
+- Theme md5 `be12467905e61407097451eeb3be0507` on the car (backup `app.html.bak-camera-r6`). Simulator-tested
+  (host card stand-in, notice timer, option cycling, `dev/check-minimalist-camera.mjs`). Not yet seen on the car.
+
 ### Second round installed on the car — 2026-12-08 09:11
 
 Debug APK (v10 `f9db2c8d` + the uncommitted second round) via `adb push` + `pm install -r -t`;
@@ -5171,6 +5199,13 @@ reach about 09:13 (PC back on the home Wi-Fi).
   recompile on the next connection (boot-time AA mount is sensitive to slow starts).
 - With "Sobrepor mapa = Sim" the AA cluster stream was still `streaming=true` (no map shown on D3 and
   no theme `setAaClusterMapEnabled` call seen in logcat). Who asked for it: A confirmar.
+
+## 2026-12-08 — Overscan reverted while the car is off
+
+- Files: `services/BottomBarService.kt`, `broadcastReceivers/BottomBarBootReceiver.kt`. Not committed.
+- Car check: power off, confirm `wm overscan` is 0 and `bottom_bar_overscan_power screenOn=false` is in cluster-diagnostics; power on, no inset before the bar, bar overscan back after.
+- Risks: engine_state 10 (ACC) and 14 count as screen off, so apps run under the bar there. If the head unit loses power without an off event, or Shizuku is down then, the saved overscan stays.
+- Installed on the car 2026-12-08 21:33 (debug, includes the uncommitted camera changes), AOT compiled. Bar service running, D0 overscan (0,0,0,10) with the screen on. Power cycle not yet checked.
 
 ### Camera sizing, 2026-12-08 evening (uncommitted; app on the car, theme not)
 
@@ -5228,3 +5263,80 @@ Report: `DOCS/handoff/CAMERA-DETECTION-PROBE-2026-12-08.md`; code `scripts/exper
 - Car state: `/data/local/tmp/detp/` (~140 MB of probe binaries, models and frames); `/data/local/tmp/det/` deleted.
 - Commands: `tfl_detect` / `benchmark_model` / `mirage_probe` / `zdce_bench` on stored frames; `qcarcam_probe -n 3 -d`
   only at 07:51 with the camera idle. No Gradle build, no unit tests (no app code touched).
+
+### Update 2026-12-09 17:50 — boot BACK replay: no press reached the head unit (06ad73cd)
+
+Owner: after power-on, BACK took a long time to clear WARN again. Car (home LAN 192.168.1.69) runs the
+12-08 21:55 camera build; its pulled base.apk contains `warning_boot_presses_replayed`,
+`wallpaper-cache`, `cluster-mask-build`. Boot 17:28 (cluster-events-20261209): Impulse 13.9 s,
+`aa_early_mount result=1`, `carplay_early_mount CP_EARLY`, input listener 18.6 s, boot prestart trace
+(18.7–20 s) has NO `keyevent_notify`, warnings read 29.1 s (belt + TPMS), page finished 32.3 s; first
+`cluster_input_key BACK` at 17:35:14 (closed belt), 17:35:16 (closed TPMS, WARN off). So the owner's
+early presses (likely < ~18 s) never reached the head unit; the cluster gets the wheel keys directly.
+No HU signal of the car closing a card is known (alarm list unchanged) — a confirmar.
+
+Change: the replay now logs once per boot even with no presses (`presses`, `uptimeMs`,
+`claimedEarlier`). Validation: hmask worktree (origin 7bd40d3d + this file): assembleDebug +
+ClusterWarningPolicyTest 23 pass. Not installed.
+
+## 2026-12-09 — Camera vision options (enhancer + detector)
+
+- **Done, pushed to v10:** the two options and their implementation; design in `docs/architecture/camera-vision.md`; numbers and images in `DOCS/handoff/CAMERA-DETECTION-PROBE-2026-12-08.md` (addendum).
+- **Files:**
+  - `streams/GlFanout.kt` (effects programs, `visionTick`, labels);
+  - new `streams/CameraVisionSettings.kt`, `CameraToneCurves.kt`, `CameraDetections.kt`, `CameraDetector.kt`;
+  - `SharedPreferencesKeys` (2 keys), `BasicSettingsScreen` (2 toggles);
+  - `app/build.gradle.kts` (TFLite deps, arm64-only TFLite libs, `noCompress tflite`);
+  - `assets/camera_detect/` and `assets/licenses/camera-detect/NOTICE`;
+  - `CameraVisionMathTest`;
+  - harness `scripts/experimental/camera-detection-probe/harness/`.
+- **Not done:** install and a look with the live camera, day and night (Impulse not installed by this session, per the CarPlay session's rule).
+- **Risks:**
+  - GPU contention with the WebView cluster and the projections (the app-freeze history in libgsl/hab);
+  - GPU memory held while the detector option is on;
+  - a run over 2 s parks the detector until the next process start (durable event `camera_detect kind=stalled`);
+  - night tuning was only checked on cluster screenshots.
+- **Next:**
+  - install, turn both options on, and watch reverse at night;
+  - check `cluster-diagnostics` `camera_detect` (ready/stats);
+  - tune the `CameraToneCurves` constants if the look is too strong.
+- **Car state:** `/data/local/tmp/fxh/` (harness dex) and `/data/local/tmp/detp/` (probe files, GPU cache). The 189 MB harness APK copy was deleted.
+
+## 2026-12-10 — Camera vision v2 (detector tuning + options moved to Minimalist)
+
+Installed on the car 09:37 (parked): debug APK from a clean worktree (HEAD + this change only, CarPlay assets copied in, same
+file list as the usual build) and Minimalist 1.0.11 copied into `files/themes/minimalist` (old files `*.bak-camera-r7`). Theme
+reloaded and logged `setClusterCameraVision enhance=true detect=false` (its defaults: the keys are new), so **detection is off
+until the owner turns on Câmera > Avançado > Detecção de objetos**. Direct camera path confirmed this morning
+(`camera_stream mode=direct state=live`, 08:36/08:46/09:06).
+
+Changes:
+- Missed car: the detector's 320 input aliased (one bilinear tap for a 3.3× shrink). Owner's frame: SUV 0.32 → 0.44 with
+  four taps (`GlFanout.camDet`). Threshold 0.30 for every class (was 0.40 for vehicles).
+- Outline: mask 160 × 160 from the interpolated logit (`CameraDetections.paintMask`, `EDGE_LOGIT`, `BOX_PAD`, `MASK_KEEP`),
+  box easing (`BOX_EASE`), shader line where the mask crosses 0.5 (`FX_BODY`).
+- Options: bridge 1.0.5 `setClusterCameraVision` → `CameraVisionSettings.set`; removed from `BasicSettingsScreen`. Minimalist
+  menu restructured (`cameraLogic.js` pages, `cameraScreen.js` popup + `handleBack`, `main.js` BACK hook, CSS
+  `.camera-advanced`). The "OK para config" hint was never hidden at start (visible when centred on the car): fixed.
+
+Validation: unit tests 9/9, camera rules check ok, dev preview key flow, harness on the car (`suv.raw` made from the owner's
+08:49 cluster screenshot; old overlays are baked into it, the new SUV outline is the thin one). Harness CPU with detect only:
+45 % of one core for the harness process (same as before).
+
+Risks / next:
+- Threshold 0.30 for vehicles may add false "carro" hits; the 2-of-3 tracker should keep one-offs off. Watch on the car.
+- `MASK_KEEP` 0.4 lags the outline ~0.1 s behind a moving object.
+- Live check needed: turn detection on, reverse near parked cars, screenshot `screencap -d 4`.
+- Publishing Minimalist 1.0.11 to the catalog is not done (bobaoapae/preview).
+
+Commands: `./gradlew :app:testDebugUnitTest --tests "*CameraVisionMathTest*"`, `node cluster-widgets/dev/check-minimalist-camera.mjs`,
+`npm run build` (Minimalist), worktree `assembleDebug -x installCarPlayAgentDependencies -x generateCarPlayBridgeAssetsDebug`,
+harness `FxMain … suv.raw … detect`, push + `pm install -r -t`.
+
+### Update 10:06 — effects on the cluster only, loading chip (installed)
+
+Recordings (impulse-home's recorder is a hub subscriber) had the enhancement and detection burnt in; now only the cluster's own
+picture gets them (`Output.effects` = not owned). Post-processing for recordings is a possible future feature in impulse-home's
+player, not started. While the model loads, the cluster picture shows a pulsing "Detecção iniciando" chip. Harness: `FX_SUB=1`
+adds a subscriber output (`<out>.sub.rgba`), checked plain. Installed 10:06 while parked (owner was in the Avançado popup);
+detection still off on the car (theme default) until the owner turns it on.

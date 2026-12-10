@@ -4,17 +4,22 @@ import { loadPrefIn, savePref } from '../../../../../shared/utils/preferences.js
 import {
     CAMERA_OPTIONS, NATIVE_CARD_FADE_WIDTH, NATIVE_CARD_MAP_RIGHT, SIDE_FADE_LEFT,
     SIDE_FADE_TOP_BOTTOM, cameraPlacement, cameraView, effectiveValue, isOptionEnabled, mapArea,
-    nextValue, sideFadeAlpha, stepOption
+    nextValue, pageOptions, sideFadeAlpha, stepOption
 } from './cameraLogic.js';
+import { createCompactTbt } from './compactTbt.js';
 
 // Scrolling past "Câmera" in the menu must not stop and restart the map.
 const MAP_BLOCK_SETTLE_MS = 1200;
 // "OK para config" is a reminder: it leaves the picture clear after a while.
 const HINT_MS = 5000;
+// "Câmera oculta pelo mapa" is news, not a state: it goes away by itself.
+const NOTICE_MS = 4000;
+const HIDDEN_BY_MAP = 'Câmera oculta pelo mapa';
 
 const STATE_KEYS = [
     'cardId', 'screen', 'focusedMenuItem', 'menuFocusArea', 'clusterEnabled', 'warningActive',
     'warningDismissed', 'cameraSource', 'cameraPosition', 'cameraOverMap', 'cameraAlways',
+    'cameraDirections', 'cameraNight', 'cameraDetect', 'cameraConfigPage',
     'cameraConfigFocus', 'clusterCameraState', 'projectionMirrorInDash', 'carPlayInDash',
     'aaClusterInDash', 'carPlayClusterInDash', 'projectionPreparingD3',
     // What moves the theme's bars, and with them the map's area.
@@ -23,6 +28,22 @@ const STATE_KEYS = [
 
 const hostCamera = () =>
     typeof window.Android?.setClusterCamera === 'function' ? window.Android : null;
+
+/** The image options (night, detection) are the app's from bridge 1.0.5. */
+const hostVision = () =>
+    typeof window.Android?.setClusterCameraVision === 'function' ? window.Android : null;
+const visionSupported = () => !!hostVision() || process.env.NODE_ENV === 'development';
+
+/** Tells the app the saved image options; it keeps them, so once per load and on each change. */
+let sentVision = '';
+function sendVision() {
+    const night = getState('cameraNight') === 'sim';
+    const detect = getState('cameraDetect') === 'sim';
+    const key = `${night},${detect}`;
+    if (key === sentVision || !hostVision()) return;
+    sentVision = key;
+    hostVision().setClusterCameraVision(night, detect);
+}
 
 /** The camera under the theme exists from bridge 1.0.4; the simulator fakes it. */
 export function isCameraSupported() {
@@ -88,21 +109,31 @@ export function createCameraScreen(getInsets) {
         children: [span({ className: 'camera-hint-key', children: ['OK'] }), ' para config']
     });
     const rows = CAMERA_OPTIONS.map((option) => {
-        const value = span({ className: 'ajustes-item-value', children: [''] });
+        const value = span({ className: 'ajustes-item-value', children: [option.opens === 'advanced' ? '›' : ''] });
         const row = div({
             className: 'ajustes-item',
             children: [span({ className: 'ajustes-item-label', children: [option.label] }), value]
         });
         return { option, row, value };
     });
+    const pageRows = (page) => rows.filter((r) => r.option.page === page).map((r) => r.row);
     // Ajustes' own classes, so position and look stay the same as the other menus.
+    const mainList = div({ className: 'ajustes-list', children: pageRows('main') });
+    // "Avançado": a popup box in the same slot, over the main list.
+    const advancedList = div({
+        className: 'ajustes-list camera-advanced',
+        children: [div({ className: 'camera-menu-title', children: ['Avançado'] }), ...pageRows('advanced')]
+    });
     const menu = div({
         className: 'ajustes-screen camera-menu',
-        children: [div({ className: 'ajustes-list', children: rows.map((r) => r.row) })]
+        children: [mainList, advancedList]
     });
     const element = div({ className: 'camera-overlay', children: [status, hint] });
+    const compact = createCompactTbt();
 
     let sentRequest = null;
+    let directionsListener = null;
+    let directionsAsked = false;
     let mapBlocked = null;
     let mapBlockTimer = null;
     let mapBlockListener = null;
@@ -147,6 +178,7 @@ export function createCameraScreen(getInsets) {
 
     // On the right the theme keeps its side fade, and the picture comes out of it.
     let shadeKey = '';
+    const shadeMasks = new Map(); // drawing one takes tens of ms on the car: keep what was drawn
     const shadeSidePanel = (hole) => {
         const panel = document.querySelector('.mask-panel.right');
         if (!panel) return;
@@ -154,11 +186,14 @@ export function createCameraScreen(getInsets) {
         const key = hole ? [width, hole.x, hole.y, hole.width, hole.height].join(',') : '';
         if (key === shadeKey) return;
         shadeKey = key;
-        panel.style.webkitMaskImage = hole ? `url(${sidePanelMask(width, hole)})` : '';
+        if (hole && !shadeMasks.has(key)) shadeMasks.set(key, sidePanelMask(width, hole));
+        panel.style.webkitMaskImage = hole ? `url(${shadeMasks.get(key)})` : '';
         panel.style.webkitMaskSize = hole ? '100% 100%' : '';
     };
 
     // Each time the hint would appear (on arriving, or back from the options) it gets HINT_MS.
+    // Hidden until wanted: the first update may not want it, and would then leave it on.
+    hint.style.display = 'none';
     let hintWanted = false;
     let hintTimer = null;
     const showHint = (wanted) => {
@@ -167,6 +202,34 @@ export function createCameraScreen(getInsets) {
         clearTimeout(hintTimer);
         hint.style.display = wanted ? 'block' : 'none';
         if (wanted) hintTimer = setTimeout(() => { hint.style.display = 'none'; }, HINT_MS);
+    };
+
+    // A message that fades by itself, once per appearance.
+    let noticeShown = '';
+    let noticeTimer = null;
+    let noticeExpired = false;
+    const showStatus = (message, visible) => {
+        if (message !== noticeShown) {
+            noticeShown = message;
+            noticeExpired = false;
+            clearTimeout(noticeTimer);
+            status.textContent = message;
+            if (message === HIDDEN_BY_MAP) {
+                noticeTimer = setTimeout(() => {
+                    noticeExpired = true;
+                    status.style.display = 'none';
+                }, NOTICE_MS);
+            }
+        }
+        status.style.display = message && visible && !noticeExpired ? 'block' : 'none';
+    };
+
+    // The host draws the usual card; the compact line needs the directions, which a theme with
+    // a host card has not asked for. Said once, when the line is first wanted.
+    const wantDirections = (on) => {
+        if (!on || directionsAsked) return;
+        directionsAsked = true;
+        directionsListener?.();
     };
 
     const sendRequest = (visible, p) => {
@@ -210,9 +273,12 @@ export function createCameraScreen(getInsets) {
         const area = mapArea(getInsets());
         const placement = cameraPlacement(getState('cameraSource'), position, area);
         const { x, y, width, height } = placement;
+        const overMap = getState('cameraOverMap');
         const focusInConfig = view.selected && getState('menuFocusArea') === 'sub';
         // Centred, the options are a regular menu; with the camera on the right they are a popup.
         const configOpen = centered ? view.selected : focusInConfig;
+        const advanced = focusInConfig && getState('cameraConfigPage') === 'advanced';
+        const vision = visionSupported();
         const hostState = hostCamera() ? getState('clusterCameraState') : 'live';
 
         sendRequest(view.show, placement);
@@ -220,6 +286,15 @@ export function createCameraScreen(getInsets) {
 
         const app = document.getElementById('app');
         app?.classList.toggle('camera-center-active', view.show && centered);
+
+        // Over the map the turn-by-turn card follows "Direções": hidden (also the compact line's
+        // reason to exist), compact, or left as it is.
+        const directions = view.show && view.coversMap
+            ? effectiveValue(CAMERA_OPTIONS.find((o) => o.id === 'camera_directions'), getState('cameraDirections'), position)
+            : 'padrao';
+        document.documentElement.classList.toggle('camera-tbt-off', directions !== 'padrao');
+        wantDirections(directions === 'compacto');
+        compact.setEnabled(directions === 'compacto');
 
         cutSidePanels(view.show && centered ? placement : null);
         // Only once the picture is there: until then the fade stays whole.
@@ -241,22 +316,23 @@ export function createCameraScreen(getInsets) {
         element.classList.toggle('short', height < 400);
         element.classList.toggle('over-map', view.hiddenByMap);
 
+        // No "loading" text: the picture simply appears once the camera is ready.
         let message = '';
-        if (view.hiddenByMap) message = view.selected ? 'Câmera oculta pelo mapa' : '';
+        if (view.hiddenByMap) message = view.selected ? HIDDEN_BY_MAP : '';
         else if (hostState === 'unavailable') message = 'Câmera indisponível';
-        else if (hostState !== 'live') message = 'Iniciando câmera…';
-        status.textContent = message;
-        status.style.display = message && (centered || !configOpen) ? 'block' : 'none';
+        showStatus(message, centered || !configOpen);
         // A pinned camera hidden by the map leaves nothing behind.
         showHint(view.selected && !centered && !configOpen);
         menu.style.display = configOpen ? 'flex' : 'none';
-        menu.classList.toggle('popup', !centered);
+        menu.classList.toggle('popup', !centered || advanced);
+        mainList.style.display = advanced ? 'none' : '';
+        advancedList.style.display = advanced ? '' : 'none';
 
         const focused = getState('cameraConfigFocus');
         rows.forEach(({ option, row, value }) => {
             row.classList.toggle('focused', option.id === focused);
             row.classList.toggle('active-focus', focusInConfig && option.id === focused);
-            row.classList.toggle('disabled', !isOptionEnabled(option, position));
+            row.classList.toggle('disabled', !isOptionEnabled(option, position, overMap, vision));
             if (option.stateKey) {
                 const shown = effectiveValue(option, getState(option.stateKey), position);
                 value.textContent = option.labels[option.values.indexOf(shown)];
@@ -264,35 +340,63 @@ export function createCameraScreen(getInsets) {
         });
     };
 
+    // Focus [focusId] on [page], or its first option that can be focused.
+    const openPage = (page, focusId) => {
+        setState('cameraConfigPage', page);
+        const first = pageOptions(page, getState('cameraPosition'), getState('cameraOverMap'), visionSupported())[0];
+        setState('cameraConfigFocus', focusId || first?.id || CAMERA_OPTIONS[0].id);
+    };
+
     const unsubscribers = STATE_KEYS.map((key) => subscribe(key, update));
+    unsubscribers.push(subscribe('cameraNight', sendVision), subscribe('cameraDetect', sendVision));
+    sendVision();
+    // The directions change about once a second: only the compact line follows them.
+    unsubscribers.push(subscribe('navigationDirections', () => compact.update(getState('navigationDirections'))));
     update();
 
     return {
         element,
         backdrop,
         menu,
+        /** The compact turn-by-turn line, to mount over the dashboard. */
+        compact: compact.element,
         /** True while the theme must not ask for the AA / CarPlay map. */
         blocksMap: () => mapBlocked === true,
         onMapBlockChange: (listener) => { mapBlockListener = listener; },
+        /** Called once, when the compact line is first wanted: the theme then subscribes to the directions. */
+        onDirectionsWanted: (listener) => {
+            directionsListener = listener;
+            if (directionsAsked) listener();
+        },
         /** ENTER on the "Câmera" menu item. */
         openConfig: () => {
+            setState('cameraConfigPage', 'main');
             setState('cameraConfigFocus', CAMERA_OPTIONS[0].id);
             setState('menuFocusArea', 'sub');
+        },
+        /** BACK in the options: Avançado goes back to the main list (true); else not ours. */
+        handleBack: () => {
+            if (getState('cameraConfigPage') !== 'advanced') return false;
+            openPage('main', 'camera_advanced');
+            return true;
         },
         /** Wheel keys while the config menu is open. */
         handleConfigKey: (keyName) => {
             const focused = getState('cameraConfigFocus');
+            const page = getState('cameraConfigPage');
             if (keyName === 'UP' || keyName === 'DOWN') {
-                setState('cameraConfigFocus',
-                    stepOption(focused, keyName === 'UP' ? -1 : 1, getState('cameraPosition')));
+                setState('cameraConfigFocus', stepOption(focused, keyName === 'UP' ? -1 : 1,
+                    getState('cameraPosition'), getState('cameraOverMap'), page, visionSupported()));
                 return;
             }
             if (keyName !== 'ENTER') return;
             const option = CAMERA_OPTIONS.find((o) => o.id === focused);
-            if (!option?.stateKey) {
-                setState('menuFocusArea', 'main');
+            if (!option) return;
+            if (option.opens) {
+                openPage(option.opens, option.opens === 'main' ? 'camera_advanced' : null);
                 return;
             }
+            if (!isOptionEnabled(option, getState('cameraPosition'), getState('cameraOverMap'), visionSupported())) return;
             const value = nextValue(option, getState(option.stateKey), getState('cameraPosition'));
             savePref(option.stateKey, value);
             setState(option.stateKey, value);
@@ -300,6 +404,8 @@ export function createCameraScreen(getInsets) {
         cleanup: () => {
             clearTimeout(mapBlockTimer);
             clearTimeout(hintTimer);
+            clearTimeout(noticeTimer);
+            document.documentElement.classList.remove('camera-tbt-off');
             unsubscribers.forEach((unsubscribe) => unsubscribe());
             sendRequest(false, { variant: '', x: 0, y: 0, width: 0, height: 0 });
         }

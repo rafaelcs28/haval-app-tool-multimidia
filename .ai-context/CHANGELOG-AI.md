@@ -1797,6 +1797,22 @@ provided an AR override and did not exercise the controller's Navigation path.
   `AaClusterVideoHost`), theme build, browser simulator (bars hidden, bars shown, car card).
   Not tested on the car.
 
+## 2026-12-09 — Camera position could not leave Centro on the car
+
+- Wheel keys reach `handleSteeringWheelKey` twice; the 50 ms debounce stopped covering the copy once
+  the right-hand shade made the first call slow, so ENTER toggled the position twice. Debounce now also
+  restarts at the end of the handler; shade masks cached per rect.
+- Theme only (Minimalist main.js, cameraScreen.js). Passed: simulator with slow mask + doubled keys,
+  `dev/check-minimalist-camera.mjs`, theme build. On the car: theme copied (md5 0b67083e…), Impulse
+  restarted; the owner has not confirmed the keys yet.
+
+## 2026-12-09 — Camera: no loading text, timed notice, "Direções", map kept running
+
+- Minimalist: loading text removed; "oculta pelo mapa" fades after 4 s; option "Direções" (ocultar /
+  compacto / padrão) for Centro + Sobrepor mapa; the map is stopped only while the camera is pinned.
+- Theme only (no bridge/contract/Kotlin change). Passed: `dev/check-minimalist-camera.mjs`, theme build,
+  simulator. On the car (md5 be124679…), not yet confirmed by the owner.
+
 ## 2026-12-08 — Refuel INFO closes 500 ms later
 
 Owner request: `AFTER_UNLOCK_MS` 4000 → 4500 and the no-reading fallback 5000 → 5500. BACK still
@@ -1857,3 +1873,24 @@ closes at once. `RefuelReadyAlertTest` 10/10; not installed or seen on the car.
 - Measured on the car with real frames: YOLOv8n/YOLO11n at 320/416 on GPU/CPU/NNAPI, EfficientDet-Lite0, Mirage,
   LUT vs Zero-DCE++. Validation = these on-car runs plus PC cross-checks (TFLite output vs PyTorch; C vs numpy Zero-DCE++).
 - No app code, no install, no Gradle build or unit tests (nothing in the app changed).
+
+## 2026-12-09 — Camera: night enhancer + people/animal/vehicle highlight (options, off by default)
+
+- New options in Configurações → Segurança: `cameraEnhance` and `cameraDetect` (`CameraVisionSettings`). Both off by default; off, GlFanout draws as before.
+- Enhancer (`CameraToneCurves` + GlFanout effects shader): per-tile curves (gamma by darkness, local equalisation, soft knee against bloom, black point), ~3 Hz from a 160 × 64 readback, smoothed.
+- Detector (`CameraDetector`, `CameraDetections`): YOLOv8n-seg 320 fp16 on the TFLite 2.16.1 GPU delegate, ≤10 Hz, tracker 2-of-3 + 350 ms hold. Mask tint + brighten + outline, label chips "pessoa 82%". Rear pane only. Model in the APK (6.9 MB, AGPL-3.0 notice); APK +11.7 MB.
+- Validation: `:app:assembleDebug` and `CameraVisionMathTest` (9 tests) passed. On the car via the off-app harness (stored frames, no install, no camera): GPU = CPU output; 1800 runs at 10 Hz with no hang; +25 % of one core with both options on; model load 2.0–2.4 s with the GPU cache (14.6 s cold); day frame unchanged. **Not installed; not seen with the live camera.**
+
+## 2026-12-10 — Camera vision v2: SUV found, thin outline, options in Minimalist
+
+- Owner on the car: a dark SUV not highlighted; border too thick and noisy; wants the options in the theme only.
+- Detector input shrunk with 4 bilinear taps per pixel (`camDet` programs): on the owner's frame one tap scored the SUV 0.32, four taps 0.44. Score cut-off 0.30 for every class (vehicles were 0.40).
+- Mask 160 × 160: the instance logit interpolated between the 80 × 80 protos, 0.5 on the edge; 40 % of the last mask kept; boxes eased 0.6 per run; box crop padded 3 input px. Shader: thin outline where the mask crosses 0.5, fade carried in rgb.
+- Bridge 1.0.5 `setClusterCameraVision(enhance, detect)` (additive); the two switches leave Configurações. Minimalist 1.0.11: Câmera / Posição / Sempre visível / Avançado; Avançado popup = Sobrepor mapa, Direções, Melhoria noturna (Sim), Detecção de objetos (Não), Voltar; BACK leaves the popup first. "OK para config" no longer sticks when centred.
+- Validation: `CameraVisionMathTest` 9/9; `dev/check-minimalist-camera.mjs` ok; Minimalist dev preview (keys driven); harness on the car with the new APK: SUV now "carro 40%" with the thin outline (`DOCS/handoff/camera-detection-probe/app-detect-v2-suv.png`). Installed 09:37 (clean worktree build) + theme 1.0.11; theme sent enhance=true detect=false. Not yet seen live with detection on.
+
+## 2026-12-10 — Camera effects on the cluster only; detection loading chip
+
+- Owner: recordings must keep the raw camera (effects, if ever, as post-processing); show that detection is loading.
+- `GlFanout`: enhancement, mask and labels only on outputs Impulse does not own (the cluster's `ClusterCameraHost` surface); hub subscribers (impulse-home widgets, recorder) get the plain camera; nothing computed while only subscribers watch. "Detecção iniciando" chip (pulsing, top right of the rear picture) while the model loads (`CameraDetector.ready` / `failed`).
+- Validation: harness on the car with `FX_SUB=1`: cluster output has chip at 1 s and the outline at 8 s, subscriber output identical in both runs and plain. Installed 10:06 (clean worktree build), no crash; not yet seen live.
