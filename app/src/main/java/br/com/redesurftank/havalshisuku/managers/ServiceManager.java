@@ -1396,6 +1396,13 @@ public class ServiceManager {
         scheduleStartupReportReconciliations();
         // HEV Prioritário: no boot o carro costuma resetar o % (ex.: 45->80) e o app pode subir
         // depois do evento -> reaplica o valor salvo no init e depois monitora continuamente.
+        // AVAS / monitoramento: o comando do init sai antes de servicesInitialized, e o carro
+        // costuma religar logo depois (07:40:24 em 2026-12-11, 0,6 s apos o comando). Esse evento
+        // cai no gate do OnDataChanged e nao volta a aparecer, entao o estado e reconferido aqui.
+        backgroundHandler.post(() -> reassertStartupDisables("INIT"));
+        backgroundHandler.postDelayed(() -> reassertStartupDisables("INIT+8s"), 8000);
+        backgroundHandler.postDelayed(() -> reassertStartupDisables("INIT+18s"), 18000);
+        backgroundHandler.postDelayed(() -> reassertStartupDisables("INIT+45s"), 45000);
         backgroundHandler.postDelayed(() -> applyHevSocTargetIfActive("INIT+8s"), 8000);
         backgroundHandler.postDelayed(() -> applyHevSocTargetIfActive("INIT+18s"), 18000);
         startHevSocMonitor();
@@ -3772,6 +3779,29 @@ public class ServiceManager {
             Log.w(TAG, "Distraction detection monitoring set to: " + b);
         } catch (Exception e) {
             Log.e(TAG, "Error setting monitoring", e);
+        }
+    }
+
+    /**
+     * Desliga de novo o AVAS e o monitoramento do motorista quando a preferencia pede e o carro
+     * informa que estao ligados. Cobre o intervalo do boot em que o evento de religar chega com
+     * servicesInitialized ainda falso e e descartado.
+     */
+    private void reassertStartupDisables(String reason) {
+        try {
+            if (StealthModeManager.isActive()) return;
+            if (sharedPreferences.getBoolean(SharedPreferencesKeys.DISABLE_AVAS.getKey(), false)
+                    && "1".equals(getUpdatedData(CarConstants.CAR_EV_SETTING_AVAS_ENABLE.getValue()))) {
+                setAvasEnabled(false);
+                logPersistentClusterEvent("startup_disable_reasserted", persistentEventDetails("what", "avas", "reason", reason));
+            }
+            if (sharedPreferences.getBoolean(SharedPreferencesKeys.DISABLE_MONITORING.getKey(), false)
+                    && "1".equals(getUpdatedData(CarConstants.CAR_FRS_SETTING_DISTRACTION_DETECTION_ENABLE.getValue()))) {
+                setMonitoringEnabled(false);
+                logPersistentClusterEvent("startup_disable_reasserted", persistentEventDetails("what", "monitoring", "reason", reason));
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Error reasserting startup disables", e);
         }
     }
 
