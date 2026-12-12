@@ -4678,6 +4678,12 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     }
 
     fun updateNativeMaskViews() {
+        applyNativeMaskViews()
+        // The camera's card-edge fade shows these masks under it: it copies them again.
+        ClusterCameraHost.masksChanged()
+    }
+
+    private fun applyNativeMaskViews() {
         if (!VirtualClusterPreferences.isEnabled(preferences)) {
             nativeMaskContainer?.isVisible = false
             setDisplayedGlobalMask(null)

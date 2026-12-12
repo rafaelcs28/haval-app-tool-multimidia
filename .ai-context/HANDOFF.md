@@ -5346,3 +5346,82 @@ detection still off on the car (theme default) until the owner turns it on.
 Owner: the chip at the top right was mostly hidden. It is now centred at the bottom of the rear picture, 96 px (of 720) up so it
 clears Minimalist's bottom bar, or above a side picture's soft edge. Harness-checked on the car, installed 13:43 while parked.
 Owner dropped recording post-processing (no follow-up).
+
+## CarPlay guidance without a maneuver distance — 2026-12-11 (399153ec)
+
+Owner question: can CarPlay with Google Maps / Waze give arrows and the D3 map? A report from another
+car (not measured on ours: this car has no CarPlay route since 12-07, only `carplay_session stopped`
+and silent-stream restarts) said Apple Maps sends state + road + maneuver + distance; Google Maps sent
+road + maneuver with no distance; Waze sent only state 0 (no route).
+
+Code before: `CarPlayHudPolicy.textDirections` needed a guiding state AND road AND distance AND a known
+unit, else inactive → no arrows and no cluster map (`CarPlayMapDemandPolicy` needs `navigating`).
+
+Change: guiding state (ROUTE_SET / PROCEED_TO_ROUTE) + road = active. No distance or an unknown unit →
+`distance=""`, `distanceM=null` (never guessed); the mapped turn/exit still go out; unmapped maneuver
+stays text-only. Road still required; other states unchanged. HUD already handles an arrow with no
+distance (AA does it too); theme contract unchanged (same fields, empty distance).
+
+Validation: CarPlayHudPolicyTest 25 (new: roadAndManeuverWithoutDistance…, missingRoadFailsClosed;
+updated proceedToRoute), CarPlayGuidanceTest 18, CarPlayGuidanceReaderTest 5, CarPlayMapDemandPolicyTest 6,
+HudOverlayModelTest 28 pass; assembleDebug OK (build worktree C:/pr152lf/pwr). Not on the car.
+Open: needs an iPhone route with Google Maps — check `carplay_guidance_trace kind=sample`
+(hasDistance=false hasRoad=true active=true) and whether `carplay_cluster_video` follows (the phone
+only sends cluster video if the app supports the CarPlay cluster display: A confirmar). Waze: nothing
+to do on our side if it really sends no route; an always-on map while CarPlay is linked would only
+help if Waze sends cluster video (A confirmar).
+
+## 2026-12-11 — Overscan fix missing from the car build
+
+- Inset before the bar at boot: the APK on the car (installed 2026-12-10 13:43) has neither `startOverscanPowerMonitoring` nor `bottom_bar_overscan_power`, and still writes overscan in the boot receiver. The fix is uncommitted, so a build made outside the main checkout drops it.
+- Next: commit `BottomBarService.kt` + `BottomBarBootReceiver.kt`, install, test a power cycle.
+
+## 2026-12-11 — Minimalist camera "Mostrar"
+Files: minimalist `camera/{cameraLogic,cameraScreen,cameraTriggers(new),compactTbt}.js`, `core/{main,state}.js`, `styles/night.style.css`,
+shared `car/carConstants.js`, `runtime/clusterRuntime.js`, `bridge/ThemeBridgeImpl.kt`, `dev/check-minimalist-camera.mjs`,
+THEME_GUIDE, themes-contract-v1, built `Themes/v1.0/minimalist/app.html`. Theme version left at 1.0.11.
+Commands: check script, `npm run build`, preview `minimalist-theme-dev`.
+Risks / not verified:
+- Turn-light and hazard values only seen at rest ("0") on the car; the 60/40 deg and 3 s thresholds are guesses to tune while driving.
+- The camera may take a moment to start when called (it stays warm only 5 s after release): measure for the blind spot.
+- Centro with "Sobrepor mapa = Não" and a map running: a called camera stays hidden by the map (existing rule).
+Installed 2026-12-11 10:38 (parked): worktree build of d957a848 + the `ThemeBridgeImpl.kt` lines, theme copied (backup
+`app.html.bak-camera-r8`). On the car the four keys are listed and readable (0/0/0/-11) and the saved "Sempre visível = Sim" shows
+as "Sempre". Not yet tried: any triggered mode on the car (owner's setting left at Sempre).
+
+### Update 2026-12-11 — detection parked, night de-bloom
+
+- Owner: detection unreliable at speed, so parked: `CameraVisionSettings.DETECTION_ENABLED = false` (theme value ignored; Minimalist's row still shows but does nothing; another session was editing Minimalist camera files, so the row was left).
+- Night enhancer de-bloom: `CameraVeil.kt` (dark-channel veil at 160x64), curves built after it, tile equalisation off, target 0.30, light unsharp. Day unchanged (scaled by darkness).
+- Tuned on owner recordings 2026-12-09 19:43-20:08 (USB stick, /mnt/media_rw/1878-31DF/Android/data/com.havalh6.viewer/files/recordings, root via telnet to read). Before/after: DOCS/handoff/camera-night-debloom-before-after.jpg.
+- Validation: CameraVisionMathTest 10/10; harness on the car with the new APK on 3 night frames (old vs new shader); installed 2026-12-11 10:59 parked (P), no crash, theme sent enhance=true detect=false. Not yet seen live at night.
+- Risk: noise grows inside big lamp glows (gain cap 2.9x). Next: try SCI (tiny low-light model) offline on the same frames.
+
+## Max AC na partida a frio — 2026-12-11
+
+Arquivo: `app/src/main/java/br/com/redesurftank/havalshisuku/managers/ServiceManager.java`
+(`scheduleMaxAcStartupCheck`, `traceMaxAc`, `enableMaxAcOn(String trigger)`). O Max AC não
+rodava nunca na partida a frio porque só ouvia a transição de `driving_ready`, que acontece
+antes do app subir. Agora há uma leitura ao vivo 20 s após o init, como a cortina já fazia.
+
+Comandos: `gradlew :app:assembleDebug -x installCarPlayAgentDependencies` (ok); push +
+`pm install -r -t` + `cmd package compile -m speed -f` no carro (192.168.1.69). O APK incluiu
+alterações locais não commitadas de outras sessões (bottom bar, câmera Minimalist etc.).
+
+Verificado no carro: o check roda e decide (`max_ac_skip below_threshold`, 25 °C < 35 °C).
+Não verificado: a ativação de fato (precisa cabine ≥ limite) e o tempo de 20 s contra o HVAC
+aceitar comandos tão cedo. Risco: se o app reiniciar com o carro ligado e a cabine quente, o
+Max AC liga de novo (intencional). Próximo passo: num dia quente, conferir `max_ac_activate`
+em `cluster-diagnostics`; o dono pode baixar o limite (padrão 35 °C, não configurado).
+
+### Update 2026-12-11 17:31 — SCI on the camera
+
+- Owner chose SCI after the offline compare (DOCS/handoff/camera-night-sci-compare.jpg). New `streams/CameraSci.kt` (weights + GLSL, MIT notice inside), `GlFanout.updateSci()` (conv1 pass per frame, flipV=true) and fxBody (conv2/conv3, luma gain mixed by `CameraVeil.night`). Veil now scaled by `night()` (0.32→0.24 mean) instead of darkness().
+- Validation: CameraVisionMathTest 11/11; harness on car matches prototype after fixing an upside-down f1 texture; frame rate/CPU unchanged in harness; installed 17:31 parked, live day picture OK. Not seen live at night yet.
+- Risk: extra GPU work per frame (one camera-sized pass + 25 fetches/pixel), unmeasured as GPU time.
+
+## 2026-12-11 — Camera card-edge fade, OEM gauge showing through
+Files: `projectors/ClusterCameraHost.kt` (`masksChanged`, `refreshInsets`, `logInsets`), `projectors/InstrumentProjector2.kt` (`updateNativeMaskViews` now wraps `applyNativeMaskViews` and calls `ClusterCameraHost.masksChanged()`).
+Cause (inferred from the order of events in cluster-diagnostics): with a warning already up at theme load, the camera is placed ~0.4 s after `PAGE_STARTED`, before the native masks are visible, so the insets copy under the card-edge fade came out empty and the car's gauge showed through. The camera now copies the insets again when the masks change (150 ms debounce).
+On the car: the first build (17:29) was reported as "still shows"; the 18:03 build (same fix + ac9708ba + `logInsets`) was reported fine. cluster-diagnostics 18:06: `cluster_camera kind=insets masks=true shown=true size=144x720 bottomOpaquePct=100` with a warning up. Why the 17:29 report differed is not known (A confirmar).
+Risk: one inset copy + GL upload per mask update while the camera is up; `logInsets` samples ~3000 pixels per copy (log line only). AA and CarPlay maps copy their insets the same way and never re-copy on mask changes: same weakness possible, left alone (kept isolated).

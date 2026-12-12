@@ -1726,6 +1726,11 @@ provided an AR override and did not exercise the controller's Navigation path.
 - `InstrumentProjector2`: `refuelInfoJob` polls the % only while the INFO is up; ends with `immediate = true`; cancelled on BACK and teardown.
 - Docs: `refuel-ready-alert.md` updated with the % signal and a "future own notifications" section.
 
+## 2026-12-11 — CarPlay: route guidance without a maneuver distance
+
+- `CarPlayHudPolicy.textDirections`: a guiding state with a road is a route even with no distance (or an unknown unit); published with an empty distance, never a guessed one. Aims at Google Maps over CarPlay (reported to send road + maneuver only). Arrows and the D3 map request now follow such a route.
+- Validated: CarPlay guidance/map/HUD unit tests (82) + assembleDebug. Not tested with Google Maps on an iPhone.
+
 ## 2026-12-07 — AA map: retry a dropped or never-live D3 stream
 
 - AndroidAutoClusterController re-requests the CLUSTER stream when the Service leaves LIVE mid-route, when a stall restart does not come back, or when a request is not LIVE 10 s after delivery; 5 s/10 s first, backing off to once a minute while the map is still wanted (AaClusterStallPolicy.dropRetryDelayMs).
@@ -1896,3 +1901,35 @@ closes at once. `RefuelReadyAlertTest` 10/10; not installed or seen on the car.
 - Validation: harness on the car with `FX_SUB=1`: cluster output has chip at 1 s and the outline at 8 s, subscriber output identical in both runs and plain. Installed 10:06 (clean worktree build), no crash; not yet seen live.
 
 - 2026-12-10 13:43: detection loading chip moved to the bottom centre of the picture, above the theme bottom bar (was hidden at the top right). Harness-checked, installed.
+
+## 2026-12-08 — Overscan reverted while the car is off
+
+- `BottomBarService`: all its `wm overscan` writes go through `writeOverscan`; 0 while `car.basic.engine_state` means main screen off, restored when it is on. Durable event `bottom_bar_overscan_power`.
+- `BottomBarBootReceiver`: no longer writes overscan at boot; the service does it once the bar is up.
+- Validation: `:app:assembleDebug` passed. `:app:testDebugUnitTest`: 1172 run, 11 failed (CarPlayBootstrapRoot / CarPlaySafetyPublicationGate: no `/bin/sh` on Windows and shell transport; SteeringWheelNativeConfigSourceContract: hash mismatch), none in the changed code. Not installed or tested on the car. Gradle run with `-x installCarPlayAgentDependencies`.
+
+## 2026-12-11 — Minimalist camera "Mostrar"; "Turn-by-turn" label
+- "Sempre visível" -> "Mostrar": Neste menu (default) / Em curvas / Ponto cego / Ambos / Sempre (Centro only). A saved "Sempre visível = Sim" becomes "Sempre". "Direções" renamed "Turn-by-turn".
+- Em curvas: turn light (ignored with hazards) or wheel >= 60 deg (off below 40). Ponto cego: `bsdLeft`/`bsdRight`. Both stay 3 s after the cause ends. A called side camera hides the screen in the right slot.
+- App: four read-only keys added to `ThemeBridgeImpl.getAvailableKeys()` (turn lights, hazard, steering angle); contract doc and THEME_GUIDE updated.
+- Validation: `node cluster-widgets/dev/check-minimalist-camera.mjs` ok; browser simulator (doubled keys, fake car values) ok; `npm run build` ok.
+
+- 2026-12-11: camera detection parked (DETECTION_ENABLED=false); night enhancer de-bloom (CameraVeil, curves EQ off, target 0.30, unsharp). Tests 10/10, harness on car, installed 10:59.
+
+## 2026-12-11 — Max AC na partida a frio
+
+- Causa: o Max AC só era avaliado na transição de `driving_ready` para ligado; o app sobe (~13 s) com o carro já pronto, então a transição nunca chegava (cluster-diagnostics de 09–11/12: toda partida a cortina dispara por `driving_ready_poll`).
+- `ServiceManager.scheduleMaxAcStartupCheck()`: leitura ao vivo de `driving_ready` 20 s após o init; se ligado, avalia o Max AC (uma vez por processo). O evento continua avaliando; `!isMaxAcActive` evita duplicar.
+- `inside_temp` nulo/não numérico agora reentra no mesmo retry (5×1 s) em vez de sair calado.
+- Traces duráveis: `max_ac_startup_check`, `max_ac_activate`, `max_ac_skip` (reason `below_threshold` / `already_active` / `temp_unavailable`).
+- Validação: `:app:assembleDebug` ok; instalado no carro (push + `pm install -r -t`, compile speed). No carro: `max_ac_startup_check ready=true` e `max_ac_skip insideTemp=25.0 reason=below_threshold threshold=35.0`. Ativação real não exercitada (cabine abaixo do limite). Testes unitários não rodados.
+- Cortina do teto 11/12 10:12: não é bug — janela de fechar 09:00–18:00 ativa, abrir usa o padrão 18:00–09:00.
+
+- 2026-12-11 17:31: SCI (CVPR 2022, MIT) on the night camera after the de-bloom, luma gain, night-gated; tests 11/11, harness on car, installed.
+
+- 2026-12-11 18:01: Minimalist 1.0.12: "Detecção de objetos" row removed, always sends detect=false; check script ok; on the car (theme files + reinstall of the same APK to reload), theme sent enhance=true detect=false.
+
+## 2026-12-11 — Camera card-edge fade: car's gauge showed through with a warning up
+- Cause (from the cluster-diagnostics order of events, not seen on the OEM layer): with a warning already active at theme load, `cluster_camera card_edge faded=true` comes ~0.4 s after `PAGE_STARTED`, before the native masks are visible (they wait for `onPageFinished`), so `MapInsetFade.capture` returned null and the faded band stayed transparent.
+- Fix: `ClusterCameraHost.masksChanged()` (150 ms debounce) copies the insets again; called from `InstrumentProjector2.updateNativeMaskViews()`. AA/CarPlay maps untouched (same weakness possible, not reproduced).
+- Validation: assembleDebug OK; installed 17:29 and 18:03 (with `logInsets`). Owner: fine on the 18:03 build; cluster-diagnostics with a warning up shows the insets copy 144x720, bottom strip 100% opaque. Not seen on the OEM layer by me (screencap does not show it).
