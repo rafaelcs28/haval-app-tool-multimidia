@@ -1,3 +1,25 @@
+## 2026-12-12 — Camera night: shadows never darker than the camera
+
+- `GlFanout` fxBody: SCI gain floored at 1 for dark pixels (smoothstep 0.25–0.5). Owner found the night picture too dark.
+- Validated: camera tests 14/14, assembleDebug OK; car GPU harness on 4 frames from tonight's drive: 25th percentile back to camera level; installed 19:50 in P, no crash.
+
+## 2026-12-12 — CarPlay: guidance requested at route start, like the OEM app
+
+- `CarPlayGuidanceRequest` (new), `CarPlayNavigationMonitor`: register when the phone starts navigating, leave when it stops; 3 s probe on connect. Experiment for Waze turn data.
+- Validated: unit tests (CarPlay, NavigationOwnership, AA cluster), `:app:assembleDebug` OK; installed 20:15 in P. Waze still sends no turns, with and without the cluster display.
+- Not verified: Google/Apple Maps guidance with this change.
+
+## 2026-12-12 — CarPlay: cluster map for apps that send no route guidance (Waze)
+
+- `CarPlayNavigationAppState` (new), `CarPlayNavigationMonitor` (OEM `onAppStatesChanged`), `CarPlayMapDemandPolicy`/`CarPlayClusterController`: the D3 map opens on guidance or on CarPlay's own navigation state. HUD, TBT card, themes, bridge and Android Auto unchanged.
+- Validated: 156 unit tests (CarPlay, NavigationOwnership, AA cluster), `:app:assembleDebug` OK (`-x installCarPlayAgentDependencies`). Not installed; not verified: that Waze sets the state, whose map the stream shows.
+
+## 2026-12-12 — Camera guide lines hidden while Impulse streams the camera
+
+- New `streams/CameraGuideLines.kt`, `streams/GuideLinesTool.java` (root app_process helper), hook in `ImpulseStreams`, proguard keep, `CameraGuideLinesTest` (2 tests).
+- Validated: camera tests 14/14, assembleDebug OK; installed 19:04 in P; on the car: hide while streaming, show when the 360° screen opened (0.8 s), hide when it closed.
+- Not verified: real reverse; release build.
+
 ## 2026-12-12 — Camera sharpening level "forte" as default
 
 - `GlFanout`: SHARPEN 3.5, overshoot 0.10, LOCAL_CONTRAST 0.4 (8 extra taps). Owner's pick over "muito forte". Docs: `docs/architecture/camera-vision.md`.
@@ -1502,6 +1524,18 @@ returned to draft; preview remains147. No vehicle mutation or OTA promotion.
 # Upstream netseek v10 changelog (merged into the dashcam branch on 2026-12-03)
 
 The sections below come from `netseek/feature/new-screen-enhancements-v10` (oldest first, newest at the end). The sections above are this branch's own record (newest first).
+## 2026-12-12 — 360° camera view on open (setting + wheel-button view)
+
+- New `CameraView` (models), `CameraViewSelector` + root helper `CameraViewTool` (managers): when `sys.avm.preview_status` → 1, apply the wheel button's view or the general setting (`avmDefaultView`); front/rear/left/right via `HUT6_SGL_VIEW_SEL`, side-by-side via `HUT6_VIEW_SOFTSWITCHCMD`=1. Not in R; side-by-side released on close / R.
+- Settings: "Vista da câmera 360° ao abrir" (Segurança); picking "Abrir a camera sem interrupções" for a wheel button pops up the view choice.
+- Fix: theme bridge `TRIGGER_AVM_CAMERA` passed the enum name, so it never opened the camera; now passes the key (button 0 = general view).
+- Tests: `CameraViewTest`. Car validation: see HANDOFF.
+
+## 2026-12-12 — 360° camera view select (investigation, no code)
+
+- Added `docs/avm-camera-commands.md`: every camera command found, with access path and test status.
+- Car test 2026-12-11, in P: VHAL `HUT6_SGL_VIEW_SEL` 1/2/3/4 switches the open 360° screen to front/rear/side/side (cluster screenshots + `HAP_FD2_SIGVIEWINDCN` readback 9–12). Closed screen: no effect. Key codes 768–775: no effect.
+- Not tested: side mapping, switch speed, touch frame. No app build or install by this task.
 
 # Engineering changes — 2026-10-12
 

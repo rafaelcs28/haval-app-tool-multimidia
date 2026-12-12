@@ -134,3 +134,26 @@ Limit: the source is ~1056×720 of a soft fisheye shown 1:1; no filter gives "4K
   So 1 = hide, 3 = show; 0 and 2 change nothing. Left as found (shown). The lines are burned into the host's picture, so
   this also hides them on the head unit's own 360° screen. Not checked: whether the choice survives an ignition cycle,
   and whether the car shows them again by itself when reversing.
+
+### Guide lines hidden while Impulse streams the camera (2026-12-12, owner request)
+
+`streams/CameraGuideLines.kt`: hidden (write 1) while `ImpulseStreams` has any camera user (cluster, hub clients such
+as the recorder) **and** the car's own camera screen is closed; shown (write 3) when `sys.avm.preview_status` becomes 1
+(reverse gear or the 360° button) and when the last camera user leaves. Rule in `CameraGuideLines.wanted` (unit-tested).
+Written as root through the local telnet: `CLASSPATH=<apk> app_process /system/bin …GuideLinesTool <1|3>`, which writes
+`HUT6_GUID_OVL_DISPLAY_CMD` and waits for the readback (proguard keeps its `main`). 400 ms settle; a failed write retries
+after 30 s; each write is logged to cluster-diagnostics as `camera_guide_lines`. Off with
+`haval_prefs.camera_hide_guide_lines = false` (no UI).
+
+Checked on the car 2026-12-12 19:05 (P): camera in use → hidden; 360° screen opened as root → shown after 0.8 s; screen
+closed → hidden after 1.5 s. Not yet seen: a real reverse manoeuvre (lines should be back ~1 s after the screen opens),
+and the release build (R8 keep rule untested).
+
+### Night shadows never darker than the camera (2026-12-12, owner: "too dark in low light")
+
+On the owner's 2026-12-12 night recordings the de-bloom + SCI pulled dark areas well below the camera's own picture
+(25th percentile luma 52 → 31 and 45 → 24 of 255). The SCI gain is now floored at 1 for dark pixels and fades back to
+the full effect between luma 0.25 and 0.5: `gn = max(gn, mix(1, gn, smoothstep(0.25, 0.5, y)))`. Result on the car's
+GPU (same frames): 25th percentile back to the camera's (52, 46, 51, 47), mean a little above it, glare reduction and
+sharpening kept, GPU time unchanged. `DOCS/handoff/camera-night-shadow-floor.jpg` (as is | before | fixed). Installed
+2026-12-12 19:50 in P.

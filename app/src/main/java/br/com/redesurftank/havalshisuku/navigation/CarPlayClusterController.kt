@@ -23,7 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * on display 3, with the same rules ([CarPlayMapDemandPolicy]).
  *
  * The map is wanted while "Mapa no cluster" in the CarPlay card is on, the theme asked for it (`window.Android.setCarPlayClusterMapEnabled(true)`), CarPlay is
- * linked (`app.carplay.session`), CarPlay is guiding, and no other source owns navigation
+ * linked (`app.carplay.session`), CarPlay is guiding or says that the phone navigates (an app that
+ * sends no guidance, like Waze: map without arrows), and no other source owns navigation
  * ([NavigationOwnership]: the first to share guidance wins), with no app on D1/D3. It is drawn by
  * [CarPlayClusterVideoHost] from the stream of the helper inside com.ts.carplay. The older Frida bridge
  * ([CarPlayCleanMapCoordinator]) only gets the demand while it is enabled.
@@ -114,6 +115,7 @@ object CarPlayClusterController {
         requested = clusterRequested.get(),
         sessionActive = CarPlayNavigationMonitor.isSessionActive(),
         navigating = CarPlayNavigationMonitor.navigationActive,
+        phoneNavigating = CarPlayNavigationMonitor.phoneNavigating,
         mayShowMap = NavigationOwnership.mayShowMap(NavigationSource.CARPLAY),
         secondaryAppActive = secondaryAppActive.get(),
         mainScreenOff = br.com.redesurftank.havalshisuku.managers.MainScreenGate.isOff()
@@ -141,7 +143,7 @@ object CarPlayClusterController {
             routeWatchdogArmed = false
             main.removeCallbacks(routeWatchdog)
         }
-        if (!current.sessionActive || !current.navigating) {
+        if (!current.sessionActive || !current.onRoute) {
             ClusterServiceStartLatch.release(ClusterServiceStartLatch.CARPLAY) // the trip is over
         }
         when (CarPlayMapDemandPolicy.decide(current, shown)) {

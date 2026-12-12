@@ -36,6 +36,7 @@ import br.com.redesurftank.havalshisuku.managers.DisplayAppLauncher
 import br.com.redesurftank.havalshisuku.managers.ServiceManager
 import coil.compose.AsyncImage
 import br.com.redesurftank.havalshisuku.models.BottomBarState
+import br.com.redesurftank.havalshisuku.models.CameraView
 import br.com.redesurftank.havalshisuku.models.SharedPreferencesKeys
 import br.com.redesurftank.havalshisuku.utils.BottomBarGeometry
 import br.com.redesurftank.havalshisuku.models.SteeringWheelClimateCommandType
@@ -142,6 +143,148 @@ private fun applyLeftNavPaneVisibility(hidden: Boolean) {
                 .start()
 }
 
+/** Label of a [CameraView] choice; [CameraView.DEFAULT] reads differently for a wheel button and the general setting. */
+private fun cameraViewLabel(view: CameraView, forButton: Boolean): String =
+        if (view == CameraView.DEFAULT) {
+                if (forButton) "Padrão (vista geral da câmera)" else "Padrão do carro"
+        } else view.label
+
+/** Pop-up with the 360° camera views (owner, 2026-12-12). */
+@Composable
+private fun CameraViewChoiceDialog(
+        title: String,
+        selected: CameraView,
+        forButton: Boolean,
+        onDismiss: () -> Unit,
+        onSelected: (CameraView) -> Unit,
+) {
+        AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(title) },
+                text = {
+                        Column {
+                                CameraView.entries.forEach { view ->
+                                        Row(
+                                                modifier =
+                                                        Modifier.fillMaxWidth()
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .clickable { onSelected(view) }
+                                                                .padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                                RadioButton(
+                                                        selected = view == selected,
+                                                        onClick = { onSelected(view) }
+                                                )
+                                                Text(cameraViewLabel(view, forButton))
+                                        }
+                                }
+                                Text(
+                                        "A vista é aplicada quando a câmera abre. Não vale na marcha à ré.",
+                                        color = Color(0xFFB0B8C4),
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(top = 8.dp)
+                                )
+                        }
+                },
+                confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } }
+        )
+}
+
+/** Under "Abrir a camera sem interrupções": the view this button opens, stored at [prefKey]. */
+@Composable
+private fun SteeringAvmViewRow(
+        prefKey: String,
+        showPicker: Boolean,
+        onShowPicker: (Boolean) -> Unit,
+) {
+        val prefs = remember {
+                App.getDeviceProtectedContext().getSharedPreferences("haval_prefs", Context.MODE_PRIVATE)
+        }
+        var view by remember(prefKey) {
+                mutableStateOf(CameraView.fromKey(prefs.getString(prefKey, CameraView.DEFAULT.key)))
+        }
+        Row(
+                modifier =
+                        Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF2A2F37))
+                                .border(1.dp, Color(0xFF3A3F47), RoundedCornerShape(8.dp))
+                                .clickable { onShowPicker(true) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+        ) {
+                Column(modifier = Modifier.weight(1f)) {
+                        Text("Vista da câmera", color = Color(0xFFB0B8C4), fontSize = 11.sp)
+                        Text(cameraViewLabel(view, forButton = true), color = Color.White, fontSize = 14.sp)
+                }
+                Text("ESCOLHER", color = Color(0xFF4A9EFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        if (showPicker) {
+                CameraViewChoiceDialog(
+                        title = "Vista ao abrir a câmera",
+                        selected = view,
+                        forButton = true,
+                        onDismiss = { onShowPicker(false) },
+                        onSelected = {
+                                view = it
+                                prefs.edit { putString(prefKey, it.key) }
+                                onShowPicker(false)
+                        }
+                )
+        }
+}
+
+/** General setting: the view whenever the 360° screen opens ([SharedPreferencesKeys.AVM_DEFAULT_VIEW]). */
+@Composable
+private fun AvmDefaultViewSelector() {
+        val prefs = remember {
+                App.getDeviceProtectedContext().getSharedPreferences("haval_prefs", Context.MODE_PRIVATE)
+        }
+        var view by remember {
+                mutableStateOf(
+                        CameraView.fromKey(
+                                prefs.getString(SharedPreferencesKeys.AVM_DEFAULT_VIEW.key, CameraView.DEFAULT.key)
+                        )
+                )
+        }
+        var showPicker by remember { mutableStateOf(false) }
+        Row(
+                modifier =
+                        Modifier.fillMaxWidth()
+                                .padding(top = 8.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xFF2A2F37))
+                                .border(1.dp, Color(0xFF3A3F47), RoundedCornerShape(8.dp))
+                                .clickable { showPicker = true }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+        ) {
+                Text(
+                        cameraViewLabel(view, forButton = false),
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        modifier = Modifier.weight(1f)
+                )
+                Text("ESCOLHER", color = Color(0xFF4A9EFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+        if (showPicker) {
+                CameraViewChoiceDialog(
+                        title = "Vista da câmera 360° ao abrir",
+                        selected = view,
+                        forButton = false,
+                        onDismiss = { showPicker = false },
+                        onSelected = {
+                                view = it
+                                prefs.edit { putString(SharedPreferencesKeys.AVM_DEFAULT_VIEW.key, it.key) }
+                                showPicker = false
+                        }
+                )
+        }
+}
+
 private fun isSteeringNativeDefault(action: String): Boolean =
         action == SteeringWheelCustomActionType.DEFAULT.key ||
                 action == SteeringWheelCustomActionType.DEFAULT.name
@@ -181,11 +324,14 @@ private fun SteeringActionPicker(
         onActionSelected: (String) -> Unit,
         onPackageChanged: (String) -> Unit,
         onClimateCommandSelected: (SteeringWheelClimateCommandType) -> Unit,
+        /** [CameraView.slotPrefKey] of this button/tap: where "Abrir a camera sem interrupções" keeps its view. */
+        avmViewPrefKey: String? = null,
 ) {
         val context = LocalContext.current
         var expanded by remember { mutableStateOf(false) }
         var climateCommandExpanded by remember { mutableStateOf(false) }
         var showAppPicker by remember { mutableStateOf(false) }
+        var showAvmViewPicker by remember { mutableStateOf(false) }
         Text(label, color = ImpTokens.TextSecondary, fontSize = ImpulseTextSizes.Label)
         ExposedDropdownMenuBox(
                 expanded = expanded,
@@ -213,6 +359,10 @@ private fun SteeringActionPicker(
                                         onClick = {
                                                 onActionSelected(type.key)
                                                 expanded = false
+                                                // Owner, 2026-12-12: choosing the camera action asks for the view right away.
+                                                if (type == SteeringWheelCustomActionType.OPEN_AVM_ONCE &&
+                                                                avmViewPrefKey != null
+                                                ) showAvmViewPicker = true
                                         }
                                 )
                         }
@@ -289,6 +439,13 @@ private fun SteeringActionPicker(
                                 }
                         )
                 }
+        }
+        if (actionKey == SteeringWheelCustomActionType.OPEN_AVM_ONCE.key && avmViewPrefKey != null) {
+                SteeringAvmViewRow(
+                        prefKey = avmViewPrefKey,
+                        showPicker = showAvmViewPicker,
+                        onShowPicker = { showAvmViewPicker = it }
+                )
         }
         if (actionKey == SteeringWheelCustomActionType.CLIMATE_COMMAND.key) {
                 SteeringWheelClimateCommandDropdown(
@@ -2469,6 +2626,18 @@ fun BasicSettingsTab() {
                                 }
                         ),
                         SettingItem(
+                                title = "Vista da câmera 360° ao abrir",
+                                group = SettingsGroups.SAFETY,
+                                description =
+                                        "Frente, traseira, uma lateral ou as duas laterais lado a lado. " +
+                                                "Não vale na marcha à ré.",
+                                checked = true,
+                                onCheckedChange = {},
+                                hideSwitch = true,
+                                alwaysShowCustomContent = true,
+                                customContent = { AvmDefaultViewSelector() }
+                        ),
+                        SettingItem(
                                 title = "Ventilar banco com A/C",
                                 group = SettingsGroups.CLIMATE,
                                 description =
@@ -2635,6 +2804,7 @@ fun BasicSettingsTab() {
                                                                 SteeringActionPicker(
                                                                         label = "Toque curto",
                                                                         actionKey = steeringWheelButton1Action,
+                                                                        avmViewPrefKey = CameraView.slotPrefKey(1, "SHORT"),
                                                                         packageName = steeringWheelButton1Package,
                                                                         climateCommandKey = steeringWheelButton1ClimateCommand,
                                                                         onActionSelected = { key ->
@@ -2676,6 +2846,7 @@ fun BasicSettingsTab() {
                                                                 SteeringActionPicker(
                                                                         label = "Toque duplo",
                                                                         actionKey = steeringWheelButton1ActionDouble,
+                                                                        avmViewPrefKey = CameraView.slotPrefKey(1, "DOUBLE"),
                                                                         packageName = steeringWheelButton1PackageDouble,
                                                                         climateCommandKey = steeringWheelButton1ClimateCommand,
                                                                         onActionSelected = { key ->
@@ -2717,6 +2888,7 @@ fun BasicSettingsTab() {
                                                                 SteeringActionPicker(
                                                                         label = "Toque longo (abre a config do carro junto)",
                                                                         actionKey = steeringWheelButton1ActionLong,
+                                                                        avmViewPrefKey = CameraView.slotPrefKey(1, "LONG"),
                                                                         packageName = steeringWheelButton1PackageLong,
                                                                         climateCommandKey = steeringWheelButton1ClimateCommand,
                                                                         onActionSelected = { key ->
@@ -2778,6 +2950,7 @@ fun BasicSettingsTab() {
                                                                 SteeringActionPicker(
                                                                         label = "Toque curto",
                                                                         actionKey = steeringWheelButton2Action,
+                                                                        avmViewPrefKey = CameraView.slotPrefKey(2, "SHORT"),
                                                                         packageName = steeringWheelButton2Package,
                                                                         climateCommandKey = steeringWheelButton2ClimateCommand,
                                                                         onActionSelected = { key ->
@@ -2819,6 +2992,7 @@ fun BasicSettingsTab() {
                                                                 SteeringActionPicker(
                                                                         label = "Toque duplo",
                                                                         actionKey = steeringWheelButton2ActionDouble,
+                                                                        avmViewPrefKey = CameraView.slotPrefKey(2, "DOUBLE"),
                                                                         packageName = steeringWheelButton2PackageDouble,
                                                                         climateCommandKey = steeringWheelButton2ClimateCommand,
                                                                         onActionSelected = { key ->
@@ -2860,6 +3034,7 @@ fun BasicSettingsTab() {
                                                                 SteeringActionPicker(
                                                                         label = "Toque longo (abre a config do carro junto)",
                                                                         actionKey = steeringWheelButton2ActionLong,
+                                                                        avmViewPrefKey = CameraView.slotPrefKey(2, "LONG"),
                                                                         packageName = steeringWheelButton2PackageLong,
                                                                         climateCommandKey = steeringWheelButton2ClimateCommand,
                                                                         onActionSelected = { key ->
