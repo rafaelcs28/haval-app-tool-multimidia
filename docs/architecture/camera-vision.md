@@ -84,3 +84,53 @@ gives deeper blacks and crisper local contrast (`DOCS/handoff/camera-night-sci-c
 - Checked: harness on the car on 3 night frames matches the numpy prototype; harness frame rate unchanged (74-79 vs
   75-81 frames in 3 s), CPU unchanged. GPU time not measured on its own. Installed 2026-12-11 17:31 (parked); live
   daytime picture fine. Not yet seen live at night.
+
+## Denoise + sharpening, day and night; mild day contrast (2026-12-12, owner approved items 1, 2, 4)
+
+Frame blending was rejected by the owner (the car is usually moving). All in the cluster picture's shader only;
+recordings and subscribers stay plain.
+
+- `GlFanout.CLEAN_FN` (13 taps): luma = 3×3 blur + detail × gain, where the gain is 0.8 (day) … 0.35 (night) for
+  small differences (grain) and 3.0 for real edges (`smoothstep` around 0.006 day / 0.012 night). The result is held
+  within the 4 neighbours' range ± 0.06 (day) / 0.05 (night), so no halos. Colour (`c - luma`) is averaged over the
+  taps of similar brightness (σ 0.04 day / 0.08 night), 50 % by day, 100 % at night. Replaces the old night unsharp.
+- `CameraVeil.build`: by day a lighter veil (`DAY_STRENGTH` 0.45, cap `DAY_MAX_VEIL` 0.25) takes haze out;
+  `CameraVeil.dayGamma` (uniform `uGamma`, smoothed like the curves) puts the frame's mean brightness back. At night
+  both go back to the values above (gamma 1). By day the tone-curve LUT is skipped (`uNight == 0`).
+- Tuned in numpy on the 2026-12-09 night frames and 2026-12-10 daytime clips; checked on the car's GPU with the
+  harness: `DOCS/handoff/camera-clean-sharpen-before-after.jpg` and `-zoom.jpg` (as is | previous | new).
+- GPU time (new: measured with a timing harness, 1760×720, median of 40, glReadPixels as sync; GPU is behind the
+  hypervisor, no kgsl counters): night previous ≈ 5 ms SCI pass 1 + 12 ms picture; new ≈ 7–10 + 15 ms. Budget 33 ms.
+- Installed 2026-12-12 13:41 (parked). Live sunny scene: grain cleaner, edges about the same (already sharp). Not yet
+  seen live on a dull day or at night.
+- Lens: the daytime clips show a blurry smudge low right in every frame (under half the detail of the left side over
+  120 frames, 2 roads): dirt or a water mark on the lens; cleaning it beats any filter there.
+
+### Level "forte" as the default (2026-12-12, owner's choice)
+
+Owner found the picture not crisp enough and picked "forte" from `forte` / `muito forte` (PC prototype, 2× zoom; muito
+forte looked crunchy). Changes in `GlFanout`: edge gain `SHARPEN` 2.0 → 3.5, overshoot 0.06/0.05 → 0.10, plus
+`LOCAL_CONTRAST` 0.4: the luma's difference to a ~2 px blur (the 3×3 blur and 8 bilinear taps at 1.8–2.5 px) is added
+on top, for contrast in fine detail. No theme or bridge change (a "Nitidez" option would need one).
+Limit: the source is ~1056×720 of a soft fisheye shown 1:1; no filter gives "4K" detail.
+
+## The camera's own settings, and hiding the guide lines (checked on the car 2026-12-12)
+
+- **No picture settings found.** The car's vehicle-property list (`lshal debug` of the VHAL, names from
+  `AutoVehicleProperty`) has no sharpness, contrast, brightness, saturation or noise-reduction signal for the camera
+  (only HUD brightness). The host's camera library (`libtshregservice.so`, `tshregserver`) has no such strings either.
+  So the picture can only be improved after the fact, in our shader.
+- **The guide lines can be hidden.** `HUT6_GUID_OVL_DISPLAY_CMD` (557854772, Read_Write) with its readback
+  `HAP_FD2_GUIDOVLSTS` (557863853), tested in P with the camera on the cluster (root `app_process` tool, the shell user
+  lacks `CAR_VENDOR_EXTENSION`):
+
+  | Write | Command reads | Status | Guide lines |
+  |---|---|---|---|
+  | (start) | 0 | 0 | shown |
+  | 1 | 3 | 3 | **hidden** (within ~1.5 s) |
+  | 2 or 0 | 2 / 0 | stays 3 | still hidden |
+  | 3 | 0 | 0 | **shown again** |
+
+  So 1 = hide, 3 = show; 0 and 2 change nothing. Left as found (shown). The lines are burned into the host's picture, so
+  this also hides them on the head unit's own 360° screen. Not checked: whether the choice survives an ignition cycle,
+  and whether the car shows them again by itself when reversing.
