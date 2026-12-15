@@ -47,7 +47,9 @@ public class SteeringWheelNativeConfigSourceContractTest {
         // exit sequence (it locked owners out when Shizuku died on the reboot). Only that gate changed.
         // Re-pinned 2026-12-12 (Impulse 237, netseek dfa562c9): the AVM button tap asks for its chosen
         // 360 view (CameraViewSelector.requestForNextOpen) before dvr.setAVM(1). Only those 3 lines changed.
-        assertEquals("1244d3b6d4228cd1e65c4ae5414c6b29460245cd529b1216b6bd82ff46f97c1f", sha256(between(text,
+        // Re-pinned 2026-12-15 (Impulse 238, netseek a407e388): only the comment on DEFAULT changed
+        // ("the general setting" -> "the car's own view"); dispatch code is identical.
+        assertEquals("ab84a887314e26f05b0614085f3a44e08413d57461f454500959d0cc09386a91", sha256(between(text,
                 "    // ===== Toques nos botoes personalizados do volante", "    public void enableSteeringWheelButton1Integration() {")));
     }
 
