@@ -1,10 +1,11 @@
 # 360° camera (AVM) commands on this head unit
 
 > **Used by Impulse since 2026-12-12:** `CameraViewSelector` + root helper `CameraViewTool` (package
-> `managers`) apply a view when the 360° screen opens: the wheel button's view ("Abrir a camera sem
-> interrupções" → pop-up with the views) or the general setting "Vista da câmera 360° ao abrir"
-> (`haval_prefs.avmDefaultView`; per button `steeringAvmView_b<1|2>_<short|double|long>`). Never in R; side-by-side
-> is released (soft switch 0) when the screen closes or the car goes into R. Events: cluster-diagnostics `camera_view`.
+> `managers`) apply a view only when the wheel button ("Abrir a camera sem interrupções" → pop-up with the
+> views; per button `steeringAvmView_b<1|2>_<short|double|long>`) opens the 360° screen. When the car opens it by
+> itself, the car's view is kept (owner, 2026-12-13; the general "Vista da câmera 360° ao abrir" setting of
+> 2026-12-12 was removed). Never in R; side-by-side is released (soft switch 0) when the screen closes or the car
+> goes into R. Events: cluster-diagnostics `camera_view`.
 
 Last checked 2026-12-11 on the owner's car (H6, head unit `msmnile_gvmq_for_arm64`). Each command
 below says whether it was **tested on the car**, only **seen in code**, or **read only**. Nothing in
@@ -115,6 +116,36 @@ the finger is down, which is why it falls back after release).
 closes it 0.2 s later while stopped when `disableAvmCarStopped` is on. The theme bridge action
 `TRIGGER_AVM_CAMERA` does nothing: `ThemeBridgeImpl` passes `OPEN_AVM_ONCE.name` ("OPEN_AVM_ONCE") but
 `SteeringWheelCustomActionType.fromKey` matches the key "open_avm_once" (Impulse bug, not fixed).
+
+### Side-by-side with the screen closed, 2026-12-12 20:16 (car in P)
+
+`VIEW_SOFTSWITCHCMD=1` with the 360° screen closed does **not** give side-by-side: readback stayed 0 and the
+qcarcam picture stayed on the same single view (cluster screenshot through Impulse's camera). `=0` afterwards,
+no change.
+
+Hold test 2026-12-13 13:16 (owner opened and closed the screen with the wheel button, side-by-side view): 2 s and
+15 s after closing, the picture was back on the single view. The app sent `=0` at close as usual, so a close
+without that write was not tested.
+
+`SEL=3` and `SEL=4` with the screen closed, 2026-12-13 19:26 (car in P): the picture did not change either. The
+360° top view (the left 700 px of the picture) is there with the screen closed and shows the ground on both sides.
+
+`SEL=3` with the screen open, then closed, 2026-12-14 09:24 (car in P; opened from the theme action `TRIGGER_AVM_CAMERA`, which now works): while open the cluster showed the real side camera; 1 s and 20 s after `sys.avm.preview_control_action=0` it was back on the rear view. The side view does not survive closing.
+
+### Can the view change without the 360° screen? 2026-12-14 (car in P, stopped)
+
+Question: is there a signal that tells the camera unit "the screen is open", so a view could be picked with nothing
+shown? All 1602 VHAL properties were read closed, right after `sys.avm.preview_control_action=1`, and closed again
+(Impulse closed the screen after ~0.3 s: `disableAvmCarStopped`).
+
+- What changed is the camera unit's and the parking sensors' own state (`AVM_CURRSTS` 0→1, `SIGVIEWINDCN` 0→10, `SEL` 0→10,
+  `PASWORKCMD`, `FPAS_*`) and the guide lines Impulse writes. **No head-unit request changed**, so the open request does not
+  pass through a property Android can see; it goes host → camera unit.
+- `HUT26_AVM_DISPSTS` (557886294) has the right name, but exists only in some of CarService's signal tables and **this car's VHAL
+  does not list it**: it cannot be read or written.
+- `HUT17_AVMSWTREQ` (557854265, Read_Write) stayed at 1. Its reply is `AMP2_AVMSTRESP`, so it is the amplifier's. Not written.
+
+So no known way from Android. Not tested: `SEL=1` (front) kept after closing; side (3) and side-by-side were not.
 
 ## Host AVM command numbers (`IAVMService.ExecCmd(type, value)`), from BeanAdapterService code
 

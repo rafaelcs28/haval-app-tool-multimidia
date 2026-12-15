@@ -1,3 +1,47 @@
+## 2026-12-14 — First fuel-door press after a start now raises the INFO
+
+- The alarm list is read at start, so the side camera hides for the car's fuel-door popup. No theme or bridge change.
+- Validated: `RefuelReadyAlertTest` OK (`-x installCarPlayAgentDependencies`). Not checked on the car by this session.
+
+## 2026-12-14 — The warning badge follows the car's own card
+
+- ClusterService callback messages 141 + 74 say when the car has a warning card up. They now drive `isWarningActive`; the CAN key rules stay as the fallback while the car's state is unknown. Rule, evidence, limits: `docs/architecture/cluster-warning-visibility.md`.
+- The fuel-door popup reads the white INFO on every press, not only the first of a trip: a climbing unlock % right after the car's card marks it (`watchCarCardForRefuel`, `RefuelReadyAlert.isReleasing`).
+- Files: `RefuelReadyAlert.kt` + test, `projectors/CarWarningCard.kt` (new, 8 tests), `ServiceManager.java`, `ServiceManagerEventType.java`, `InstrumentProjector2.kt`. No theme or bridge change.
+- Validated: `CarWarningCardTrackerTest`, `ClusterWarningPolicyTest`, `RefuelReadyAlertTest` (42/42) and `:app:assembleDebug`. Installed 18:38 and 18:43 in P; the owner saw the badge match the car's card every time, then fuel INFO and door WARN. The log agrees (7 cards).
+
+## 2026-12-14 — Camera guide lines kept in reverse and on the 360° view
+
+- `CameraGuideLines.wanted` now also shows the lines in R and while the cluster camera is `birdseye`/`full`; `ClusterCameraHost` reports the view. No theme or bridge change.
+- Validated: `CameraGuideLinesTest` 3/3 and `:app:assembleDebug` OK (`-x installCarPlayAgentDependencies`). Installed 17:59 in P; lines seen on the 360° view.
+
+## 2026-12-15 - CarPlay/Waze: tamanho do cartao no cluster e no HUD
+
+- Dono: cartao do cluster grande demais para o conteudo; HUD pequeno, depois grande. So layout (vaos medidos, nada lido):
+  `CarPlayTurnCardPolicy.compact` (cluster) e `stacked` (HUD: seta sobre distancia, "em seguida" embaixo, ate 0.8x).
+- Testes: CarPlayTurnCardPolicyTest 11, HudPictureTest 5, HudOverlayModelTest 28 ok; build debug ok. Instalado 00:05,
+  visto no carro parado com o Waze. No v10.
+
+## 2026-12-14 - CarPlay: cartao de manobra do Waze ao lado do mapa e no HUD (instalado 18:27, sem teste com iPhone)
+
+- O iPhone aceitou duas telas extras na mesma sessao (carro, 09:55, parado): mapa 1920x720 e cartao de manobra 640x240.
+- Helper nativo: `card=1`, um canal por tela (stream, socket, key frame). Recusa do iPhone tira primeiro o cartao.
+- HUD: a mesma imagem no lugar da seta/distancia (`HudOverlayController.onPicture`, `picturePlacement`), so sem
+  orientacao com dados e sem radar; segue a cor do texto do HUD.
+- Decoder: guarda os quadros desde o ultimo key frame (a 1a versao perdia quadro a 40 ms e o cartao ficava vazio).
+  Replay da captura real no hardware do carro, processo separado: ok a 5/33/40/200 ms.
+- App: `CarPlayTurnCard` + `CarPlayTurnCardPolicy`; so quando o app de navegacao nao manda dados (Waze). Desenho no card
+  do host (`setPicture`), abaixo de radar e de orientacao com dados.
+- Validacao: build debug ok em copia limpa (HEAD e258bffa + esta mudanca); 1226 testes, 11 falhas ja conhecidas no
+  Windows (CarPlayBootstrapRootTest, CarPlaySafetyPublicationGateTest, SteeringWheelNativeConfigSourceContractTest); `check-host-tbt-card.mjs` 12/12.
+  Render do card sobre a captura real do D3. App instalado no carro 18:27; falta o teste com o iPhone.
+
+## 2026-12-14 — Modo Concessionária now turns off the HUD and the radar alert
+
+- Bug: the mode kept `hudPreset` (a string) and `radarEnabled` (no `ENABLE_` prefix), so the HUD overlay and radar stayed on.
+- Fix (`StealthModeManager`): both are switched off on enter and applied live; restored on exit; re-applied at boot for a car already in the mode (`enforceOffState`, called from `ServiceManager` before HUD/radar start). `HudOverlayController.setConfig` now also stops the map feed when nothing is wanted.
+- Validated: `assembleDebug` OK (`-x installCarPlayAgentDependencies`); unit tests 1215 run, 11 failed (CarPlay shell tests needing `/bin/sh`, 1 source-hash test on a `ServiceManager` slice not edited). Not installed on the car.
+
 ## 2026-12-12 — Camera night: shadows never darker than the camera
 
 - `GlFanout` fxBody: SCI gain floored at 1 for dark pixels (smoothstep 0.25–0.5). Owner found the night picture too dark.
@@ -1530,6 +1574,7 @@ The sections below come from `netseek/feature/new-screen-enhancements-v10` (olde
 - Settings: "Vista da câmera 360° ao abrir" (Segurança); picking "Abrir a camera sem interrupções" for a wheel button pops up the view choice.
 - Fix: theme bridge `TRIGGER_AVM_CAMERA` passed the enum name, so it never opened the camera; now passes the key (button 0 = general view).
 - Tests: `CameraViewTest`. Car validation: see HANDOFF.
+- 2026-12-13 (owner): general setting removed (`AVM_DEFAULT_VIEW` / `avmDefaultView`). Only a wheel-button open changes the view; when the car opens the camera by itself (R, radar, OEM button, theme `TRIGGER_AVM_CAMERA`) its own view stays. `CameraView.resolve(buttonView, gear)`; `CameraViewTest` 7 tests updated.
 
 ## 2026-12-12 — 360° camera view select (investigation, no code)
 
@@ -1979,3 +2024,23 @@ closes at once. `RefuelReadyAlertTest` 10/10; not installed or seen on the car.
 - Cause (from the cluster-diagnostics order of events, not seen on the OEM layer): with a warning already active at theme load, `cluster_camera card_edge faded=true` comes ~0.4 s after `PAGE_STARTED`, before the native masks are visible (they wait for `onPageFinished`), so `MapInsetFade.capture` returned null and the faded band stayed transparent.
 - Fix: `ClusterCameraHost.masksChanged()` (150 ms debounce) copies the insets again; called from `InstrumentProjector2.updateNativeMaskViews()`. AA/CarPlay maps untouched (same weakness possible, not reproduced).
 - Validation: assembleDebug OK; installed 17:29 and 18:03 (with `logInsets`). Owner: fine on the 18:03 build; cluster-diagnostics with a warning up shows the insets copy 144x720, bottom strip 100% opaque. Not seen on the OEM layer by me (screencap does not show it).
+
+## 2026-12-13 — Max AC: limite, saída manual e rótulos
+
+- Limite: a tela mostrava 34 °C (padrão dela) sem valor salvo e o serviço usava 35. Agora os dois usam 34 (`MaxAcPolicy.DEFAULT_START_TEMP`). Em 13/12 13:05:52 o sensor do carro deu 35,0 na partida.
+- Mudar ventilador/temperatura (barra, tema, volante, Impulse Home ou botões do carro), desligar o A/C ou ligar o AUTO encerra o Max AC, mantém o que foi escolhido e restaura o resto. Antes só algumas telas cancelavam, e o ajuste automático desfazia a mudança (log de 13/12: 7→5 às 13:06, de volta a 6 às 13:08).
+- Snapshot de outra viagem é descartado (13/12 restaurou 23,5 no lugar de 24,5). Temperaturas automáticas em passos de 0,5.
+- Estado visível: `maxauto` também nos snapshots do tema; pill MAX depois de RECYCLE (Minimalist); MAX à esquerda do ventilador na barra v2; MAX AUTO ON no menu A/C; chave `app.impulse.max_ac_active` para o Impulse Home (aditiva).
+- Traces: `max_ac_end` (reason/source/key/value) e `max_ac_temp`.
+- Validação: `MaxAcPolicyTest` 10/10; suíte completa: 15 falhas fora desta mudança (14 por `/bin/sh` ou CRLF no Windows, 1 `CompatTranslationLayerTest` com a bridge 1.0.5); renders no emulador (`renderMaxAc`) e tema no simulador. `check-ac-focus-themes.mjs` falha em "live telemetry subscription" (não investigado).
+
+## 2026-12-12 — Minimalist 1.0.13: shorter side fades on the principal camera
+- "Principal" centred: fade 10% left / 16% right (was 22/22). Other views unchanged. Not installed on the car.
+
+## 2026-12-12 — Cluster camera: side-by-side without the centre strip
+- Flanks only while side-by-side is held (app). Not installed. Soft switch confirmed to do nothing with the 360° screen closed.
+
+## 2026-12-14 — Minimalist 1.0.15: shorter "Principal" fades, side-by-side without the strip
+
+Committed set: the two 2026-12-12 entries above. A "Lateral" choice cut from the 360° view was built and
+removed at the owner's request (they want the car's real side camera, which needs the 360° screen open).

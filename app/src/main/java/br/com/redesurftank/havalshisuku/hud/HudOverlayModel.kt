@@ -1,6 +1,7 @@
 package br.com.redesurftank.havalshisuku.hud
 
 import br.com.redesurftank.havalshisuku.managers.AndroidAutoNavigationTelemetry
+import br.com.redesurftank.havalshisuku.navigation.CarPlayTurnCardPolicy
 import kotlin.math.roundToInt
 
 /**
@@ -1099,6 +1100,8 @@ object HudOverlayModel {
         val arcs: Boolean = false,
         /** Speed camera ahead: the card in the turn-by-turn box. On Navegação AR the map stays. */
         val radar: Radar? = null,
+        /** The phone's own turn card, where the arrow and distance go, for apps that send no guidance (Waze). */
+        val picture: CarPlayTurnCardPolicy.Picture? = null,
         /** Three-digit speed: the wide arcs (see [wideArcs]). */
         val wideArcs: Boolean = false,
         /** Approach chevrons above the speed (null = none). */
@@ -1294,6 +1297,26 @@ object HudOverlayModel {
     const val RADAR_VALUE_SIZE = 22f
     const val RADAR_UNIT_SIZE = 14f
     const val RADAR_TOP = TBT_TOP + (TBT_BOTTOM - TBT_TOP - (RADAR_SIGN + RADAR_TEXT_GAP)) / 2
+
+    /** Centre row of the phone's turn card: the big arrow's, also the AR column's icon and distance. */
+    const val PICTURE_CENTER_Y = (TBT_TOP + TBT_BOTTOM) / 2
+    /** Keeps the picture beside the speed, not competing with it. */
+    const val PICTURE_MAX_WIDTH = 128f
+    /**
+     * The phone draws its arrow ~55 px tall and the distance ~28 px. Both lines side by side came out ~17 px: too small
+     * (owner 12-14). Stacked ([CarPlayTurnCardPolicy.stacked]) at 1.17x: too big (owner 12-15 00:01). So at most 0.8x:
+     * arrow ~44 px, distance ~22 px.
+     */
+    const val PICTURE_MAX_SCALE = 0.8f
+
+    /** Left, top and scale of a [width]x[height] turn card: at most [PICTURE_MAX_SCALE], clear of the arcs. */
+    fun picturePlacement(width: Int, height: Int, arcs: Boolean, wideArcs: Boolean): Triple<Float, Float, Float> {
+        val fit = minOf(PICTURE_MAX_SCALE, (TBT_BOTTOM - TBT_TOP) / height, PICTURE_MAX_WIDTH / width)
+        val tall = height * fit
+        val right = if (arcs) columnRightAt(PICTURE_CENTER_Y + tall / 2, tall, wideArcs) else BOX_RIGHT
+        val scale = minOf(fit, (right - TRIP_MIN_LEFT) / width)
+        return Triple(columnLeft(width * scale, right), PICTURE_CENTER_Y - height * scale / 2, scale)
+    }
 
     /** "350" + "m", or "1.2" + "km" from 1 km, as the turn-by-turn distance reads. */
     fun radarDistance(meters: Int): Pair<String, String> {
@@ -1551,7 +1574,8 @@ object HudOverlayModel {
         mapProgress: Float = 0f,
         onRoundabout: Boolean = false,
         speedKmh: Double = 1.0,
-        scriptedDemo: Boolean = false
+        scriptedDemo: Boolean = false,
+        picture: CarPlayTurnCardPolicy.Picture? = null
     ): Frame {
         // "Original" layout: the window is only up for the radar, so draw nothing else.
         if (!config.active) return Frame(tbt = null, powerPercent = null, rpmTenths = null, radar = radar, colors = config.colors.resolved())
@@ -1605,6 +1629,7 @@ object HudOverlayModel {
             rpmTenths = if (config.rpmBar && config.gauges != Gauges.NONE) rpmTenths else null,
             arcs = config.arcs,
             radar = radar,
+            picture = picture.takeIf { config.navigation && radar == null && tbt == null },
             wideArcs = wideArcs,
             chevrons = if (config.chevrons) {
                 chevronsFor(tbt, speedKmh, scriptedDemo, config.chevronsAlways, config.chevronsAlways && config.chevronsEvenHidden)

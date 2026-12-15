@@ -1,6 +1,5 @@
 package br.com.redesurftank.havalshisuku.managers
 
-import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -9,15 +8,16 @@ import br.com.redesurftank.App
 import br.com.redesurftank.havalshisuku.diagnostics.ClusterPersistentEventLogger
 import br.com.redesurftank.havalshisuku.models.CameraView
 import br.com.redesurftank.havalshisuku.models.CarConstants
-import br.com.redesurftank.havalshisuku.models.SharedPreferencesKeys
+import br.com.redesurftank.havalshisuku.streams.ImpulseStreams
 import br.com.redesurftank.havalshisuku.utils.TelnetClientWrapper
 import java.util.concurrent.Executors
 
 /**
- * Picks the 360° camera view when the car's camera screen opens (owner, 2026-12-12): the wheel button's own view
- * ("Abrir a camera sem interrupções") or else the general setting [SharedPreferencesKeys.AVM_DEFAULT_VIEW].
- * Nothing in reverse, and side-by-side is let go when the screen closes or the car goes into R, so the car's
- * rear view is never held off.
+ * Picks the 360° camera view when the wheel button ("Abrir a camera sem interrupções") opens the car's camera
+ * screen, with the view chosen for that button. Only that open: when the car opens the screen by itself (R, radar,
+ * the OEM button) it keeps the view the car chose (owner, 2026-12-13; a general "always this view" setting was
+ * dropped for that reason). Nothing in reverse, and side-by-side is let go when the screen closes or the car goes
+ * into R, so the car's rear view is never held off.
  *
  * Written as root through the local telnet ([CameraViewTool] via app_process): ~1-2 s per change. Each write
  * goes to cluster-diagnostics (`camera_view`).
@@ -39,19 +39,12 @@ object CameraViewSelector {
     @Volatile private var sidesHeld = false
     private var scheduled: Runnable? = null
 
-    /** The wheel button is about to open the screen and wants [view] (DEFAULT = the general setting). */
+    /** The wheel button is about to open the screen and wants [view] (DEFAULT = leave the car's view). */
     @JvmStatic
     fun requestForNextOpen(view: CameraView) {
         pendingView = view
         pendingAt = SystemClock.elapsedRealtime()
     }
-
-    @JvmStatic
-    fun generalView(): CameraView = runCatching {
-        CameraView.fromKey(
-            App.getDeviceProtectedContext().getSharedPreferences("haval_prefs", Context.MODE_PRIVATE)
-                .getString(SharedPreferencesKeys.AVM_DEFAULT_VIEW.key, CameraView.DEFAULT.key))
-    }.getOrDefault(CameraView.DEFAULT)
 
     /** ServiceManager: `sys.avm.preview_status` changed. */
     @JvmStatic
@@ -63,14 +56,14 @@ object CameraViewSelector {
                 val fresh = SystemClock.elapsedRealtime() - pendingAt < PENDING_TTL_MS
                 val buttonView = if (fresh) pendingView else null
                 pendingView = null
-                val view = CameraView.resolve(buttonView, generalView(), gear())
+                val view = CameraView.resolve(buttonView, gear())
                 if (view == CameraView.DEFAULT) return@post
-                val reason = if (buttonView != null && buttonView != CameraView.DEFAULT) "button" else "setting"
-                val r = Runnable { worker.execute { apply(view, reason) } }
+                val r = Runnable { worker.execute { applyOrRelease(view, "button") } }
                 scheduled = r
                 main.postDelayed(r, OPEN_SETTLE_MS)
             } else {
                 pendingView = null
+                showSides(false)
                 if (sidesHeld) worker.execute { release("closed") }
             }
         }
@@ -79,7 +72,15 @@ object CameraViewSelector {
     /** ServiceManager: `car.basic.gear_status` changed. */
     @JvmStatic
     fun onGear(value: String?) {
-        if (value == CameraView.GEAR_REVERSE && sidesHeld) worker.execute { release("reverse") }
+        if (value != CameraView.GEAR_REVERSE) return
+        // At once: the rear view must never be drawn as a side-by-side one.
+        showSides(false)
+        if (sidesHeld) worker.execute { release("reverse") }
+    }
+
+    /** Tells the cluster camera whether the picture is the side-by-side one. */
+    private fun showSides(on: Boolean) {
+        ImpulseStreams.fanout.cameraSides = on
     }
 
     private fun gear(): String? = runCatching {
@@ -90,15 +91,38 @@ object CameraViewSelector {
         ServiceManager.getInstance().getData(CarConstants.SYS_AVM_PREVIEW_STATUS.value) == "1"
     }.getOrDefault(false)
 
-    private fun apply(view: CameraView, reason: String) {
-        // The world may have moved on during the settle delay.
+    private fun applyOrRelease(view: CameraView, reason: String) {
         if (!screenOpen() || gear() == CameraView.GEAR_REVERSE) return
+        // Held from before the write: a close or R that lands while it runs then queues the release behind it.
+        if (view == CameraView.SIDES) sidesHeld = true
+        if (!apply(view, reason) && view == CameraView.SIDES) {
+            // Not confirmed may still have been taken.
+            showSides(false)
+            release("unconfirmed")
+        }
+    }
+
+    private fun apply(view: CameraView, reason: String): Boolean {
+        // The world may have moved on during the settle delay.
+        if (!screenOpen() || gear() == CameraView.GEAR_REVERSE) return false
         val ok = if (view == CameraView.SIDES) {
-            run("soft 1 ${view.indication}", view.indication, view, reason).also { if (it) sidesHeld = true }
+            run("soft 1 ${view.indication}", view.indication, view, reason).also {
+                if (it) {
+                    sidesHeld = true
+                    // The screen may have closed or R engaged while the write ran.
+                    showSides(screenOpen() && gear() != CameraView.GEAR_REVERSE)
+                }
+            }
         } else {
-            run("sel ${view.sel} ${view.indication}", view.indication, view, reason).also { if (it) sidesHeld = false }
+            run("sel ${view.sel} ${view.indication}", view.indication, view, reason).also {
+                if (it) {
+                    sidesHeld = false
+                    showSides(false)
+                }
+            }
         }
         if (!ok) Log.w(TAG, "view ${view.key} not confirmed")
+        return ok
     }
 
     private fun release(reason: String) {

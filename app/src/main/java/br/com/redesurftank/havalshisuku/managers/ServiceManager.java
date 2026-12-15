@@ -48,6 +48,7 @@ import java.util.Arrays;
 import java.util.Calendar;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -57,6 +58,7 @@ import br.com.redesurftank.App;
 import br.com.redesurftank.havalshisuku.diagnostics.ClusterPersistentEventLogger;
 import br.com.redesurftank.havalshisuku.listeners.IDataChanged;
 import br.com.redesurftank.havalshisuku.listeners.IServiceManagerEvent;
+import br.com.redesurftank.havalshisuku.projectors.CarWarningCard;
 import br.com.redesurftank.havalshisuku.models.CameraView;
 import br.com.redesurftank.havalshisuku.models.CarConstants;
 import br.com.redesurftank.havalshisuku.models.CarInfo;
@@ -519,7 +521,11 @@ public class ServiceManager {
     private int lastClimateCommandButton = -1;
     private long lastClimateCommandAtMs = 0L;
     private final Map<String, String> previousAcState = new HashMap<>();
-    private boolean isMaxAcActive = false;
+    private volatile boolean isMaxAcActive = false;
+    // Marks writes made by Max A/C itself, so updateData can tell them from the person's.
+    private final ThreadLocal<Boolean> maxAcWriting = new ThreadLocal<>();
+    private final Map<String, String> maxAcCommanded = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile long maxAcLastWriteMs = 0L;
     private Runnable maxAcTimeoutRunnable;
     // Leitura ao vivo do driving_ready após o init (ver scheduleMaxAcStartupCheck). Uma vez por processo.
     private static final long MAX_AC_READY_CHECK_DELAY_MS = 20000L;
@@ -578,6 +584,7 @@ public class ServiceManager {
                 // Already gone on the car side; re-registering below is what matters.
             }
             try {
+                CarWarningCard.onRegistered(SystemClock.uptimeMillis());
                 service.registerCallback(callback);
                 Log.w(TAG, "Re-registered cluster callback after stale reporting (staleMs=" + staleMs + ")");
                 logPersistentClusterEvent(
@@ -637,6 +644,13 @@ public class ServiceManager {
                 )
         );
         br.com.redesurftank.havalshisuku.diagnostics.BootPrestartTrace.captureOnceAsync("input_listener_registered");
+    }
+
+    /** [change] null: nothing changed. Cluster binder threads; the projector reads CarWarningCard itself. */
+    private void onCarWarningCardChanged(Map<String, ?> change) {
+        if (change == null) return;
+        logPersistentClusterEvent("cluster_car_warning_card", change);
+        dispatchClusterEventOffBinderThread(ServiceManagerEventType.CAR_WARNING_CARD_CHANGED);
     }
 
     private void logPersistentClusterEvent(String event, String detail) {
@@ -894,6 +908,11 @@ public class ServiceManager {
                                         + data.getIntValue()
                         );
                     }
+                    if (msgId == 141 || msgId == 74) {
+                        onCarWarningCardChanged(CarWarningCard.onMessage(
+                                msgId, data.getIntValue(), data.getIntArray_value(), SystemClock.uptimeMillis()));
+                        return;
+                    }
                     if (msgId == 133) {
                         int whichCard = data.getIntValue();
                         int previousCard = clusterCardView;
@@ -997,6 +1016,7 @@ public class ServiceManager {
                 @Override
                 public void onServiceConnected(ComponentName name, IBinder service) {
                     clusterService = IClusterService.Stub.asInterface(service);
+                    CarWarningCard.onRegistered(SystemClock.uptimeMillis());
                     try { clusterService.registerCallback(clusterCallback); } catch (Exception e) {}
                     if (sharedPreferences.getBoolean(SharedPreferencesKeys.ENABLE_INSTRUMENT_CUSTOM_MEDIA_INTEGRATION.getKey(), false)) {
                         // startClusterHeartbeat() is synchronized on this manager and
@@ -1010,7 +1030,10 @@ public class ServiceManager {
                         }
                     }
                 }
-                @Override public void onServiceDisconnected(ComponentName name) { clusterService = null; }
+                @Override public void onServiceDisconnected(ComponentName name) {
+                    clusterService = null;
+                    onCarWarningCardChanged(CarWarningCard.onServiceLost());
+                }
             };
             context.bindService(clusterIntent, clusterServiceConnection, Context.BIND_AUTO_CREATE);
 
@@ -1363,6 +1386,7 @@ public class ServiceManager {
         br.com.redesurftank.havalshisuku.services.AndroidAutoNavigationMonitor.INSTANCE.start(context);
         br.com.redesurftank.havalshisuku.navigation.CarPlayNavigationMonitor.INSTANCE.start(context);
         br.com.redesurftank.havalshisuku.navigation.CarPlayClusterController.INSTANCE.start();
+        StealthModeManager.enforceOffState();
         br.com.redesurftank.havalshisuku.hud.HudOverlayController.INSTANCE.start();
         br.com.redesurftank.havalshisuku.radar.RadarManager.INSTANCE.start();
         // GPS trail for the dashcam clips (local only, 72 h). Records only while its switch is on.
@@ -1786,7 +1810,7 @@ public class ServiceManager {
                 try {
                     if (getData(CarConstants.SYS_AVM_PREVIEW_STATUS.getValue()).equals("0")) {
                         delayNextAVM = true;
-                        // The view this button asks for (DEFAULT = the general setting), applied once open.
+                        // The view this button asks for (DEFAULT = the car's own view), applied once open.
                         CameraViewSelector.requestForNextOpen(CameraView.fromKey(sharedPreferences.getString(
                                 CameraView.slotPrefKey(button, tapType), CameraView.DEFAULT.getKey())));
                         dvr.setAVM(1);
@@ -2128,6 +2152,8 @@ public class ServiceManager {
      */
     public static final String APP_PREF_MAX_AC_ON_UNLOCK = "app.impulse.max_ac_on_unlock";
     public static final String APP_PREF_SEAT_VENT_WITH_AC = "app.impulse.seat_vent_with_ac";
+    /** Read-only: whether the automatic Max A/C is running right now. */
+    public static final String APP_MAX_AC_ACTIVE = "app.impulse.max_ac_active";
 
     private static final java.util.Map<String, SharedPreferencesKeys> APP_PREF_KEYS =
             java.util.Collections.unmodifiableMap(new java.util.HashMap<String, SharedPreferencesKeys>() {{
@@ -2150,6 +2176,7 @@ public class ServiceManager {
     }
 
     private void dispatchAppPreferences() {
+        dispatchTelemetryOnly(APP_MAX_AC_ACTIVE, isMaxAcActive ? "1" : "0");
         if (sharedPreferences == null) return;
         for (java.util.Map.Entry<String, SharedPreferencesKeys> e : APP_PREF_KEYS.entrySet()) {
             dispatchTelemetryOnly(e.getKey(),
@@ -2486,6 +2513,7 @@ public class ServiceManager {
             return;
         }
         boolean isHvacCommand = hvacKeysToSuspend.contains(key);
+        String shownBefore = isHvacCommand ? dataCache.get(key) : null;
         if (!isControlServiceAlive()) {
             Log.e(TAG, "ControlService not initialized");
             if (isHvacCommand) {
@@ -2522,6 +2550,10 @@ public class ServiceManager {
             controlService.request("cmd.common.request.set", key, value);
             if (isHvacCommand) {
                 publishOptimisticHvacValue(key, value);
+                if (isMaxAcActive && !Boolean.TRUE.equals(maxAcWriting.get())
+                        && MaxAcPolicy.isUserWrite(key, shownBefore, value)) {
+                    endMaxAcByUser("app", key, value);
+                }
             }
         } catch (Exception e) {
             Log.e(TAG, "Error updating data", e);
@@ -2729,6 +2761,10 @@ public class ServiceManager {
             return;
         }
         try {
+            if (isMaxAcActive && MaxAcPolicy.isCarSideChange(key, maxAcCommanded.get(key), value,
+                    SystemClock.elapsedRealtime() - maxAcLastWriteMs)) {
+                endMaxAcByUser("car", key, value);
+            }
             if (key.equals(CarConstants.CAR_BASIC_GEAR_STATUS.getValue())) {
                 CameraViewSelector.onGear(value);
             }
@@ -4243,6 +4279,8 @@ public class ServiceManager {
 
         if (!isMaxAcActive) return;
         isMaxAcActive = false;
+        maxAcCommanded.clear();
+        traceMaxAc("max_ac_end", "reason", "cancel", "insideTemp", dataCache.get(CarConstants.CAR_BASIC_INSIDE_TEMP.getValue()));
         if (maxAcTimeoutRunnable != null) {
             backgroundHandler.removeCallbacks(maxAcTimeoutRunnable);
             maxAcTimeoutRunnable = null;
@@ -4266,8 +4304,49 @@ public class ServiceManager {
 
         previousAcState.clear();
         clearPersistedMaxAcState();
-        dispatchServiceManagerEvent(ServiceManagerEventType.MAX_AUTO_AC_STATUS_CHANGED, 0);
+        publishMaxAcStatus(0);
 
+    }
+
+    /** Cluster theme and bottom bar get the event; Impulse Home gets the key on the telemetry bus. */
+    private void publishMaxAcStatus(int active) {
+        dispatchServiceManagerEvent(ServiceManagerEventType.MAX_AUTO_AC_STATUS_CHANGED, active);
+        dispatchTelemetryOnly(APP_MAX_AC_ACTIVE, active == 1 ? "1" : "0");
+    }
+
+    /** A write made by Max A/C itself: remembered, so the car's echo is not taken for the person. */
+    private void writeMaxAc(String key, String value) {
+        maxAcWriting.set(true);
+        try {
+            if (MaxAcPolicy.isSetpointKey(key)) maxAcCommanded.put(key, value);
+            maxAcLastWriteMs = SystemClock.elapsedRealtime();
+            updateData(key, value);
+            maxAcLastWriteMs = SystemClock.elapsedRealtime();
+        } finally {
+            maxAcWriting.remove();
+        }
+    }
+
+    /** Fan/temperature changed by hand: Max A/C stops and what was chosen stays. */
+    private void endMaxAcByUser(String source, String key, String value) {
+        LinkedHashMap<String, String> restore;
+        synchronized (maxAcCommanded) {
+            if (!isMaxAcActive) return;
+            isMaxAcActive = false;
+            restore = MaxAcPolicy.restoreAfterUserChange(previousAcState, key, value);
+            previousAcState.clear();
+            maxAcCommanded.clear();
+        }
+        if (maxAcTimeoutRunnable != null) {
+            backgroundHandler.removeCallbacks(maxAcTimeoutRunnable);
+            maxAcTimeoutRunnable = null;
+        }
+        clearPersistedMaxAcState();
+        traceMaxAc("max_ac_end", "reason", "user_change", "source", source, "key", key, "value", value);
+        publishMaxAcStatus(0);
+        for (Map.Entry<String, String> entry : restore.entrySet()) {
+            updateData(entry.getKey(), entry.getValue());
+        }
     }
 
     public boolean isMaxAcActive() {
@@ -4331,7 +4410,7 @@ public class ServiceManager {
                 return;
             }
 
-            float threshold = sharedPreferences.getFloat(SharedPreferencesKeys.MAX_AC_ON_UNLOCK_THRESHOLD.getKey(), 35.0f);
+            float threshold = sharedPreferences.getFloat(SharedPreferencesKeys.MAX_AC_ON_UNLOCK_THRESHOLD.getKey(), MaxAcPolicy.DEFAULT_START_TEMP);
             if (isMaxAcActive) {
                 traceMaxAc("max_ac_skip", "trigger", trigger, "reason", "already_active", "insideTemp", currentTemp);
                 return;
@@ -4344,7 +4423,15 @@ public class ServiceManager {
             traceMaxAc("max_ac_activate", "trigger", trigger, "insideTemp", currentTemp, "threshold", threshold);
             {
 
-                tryRestoreMaxAcState();
+                if (MaxAcPolicy.isSnapshotStillValid(
+                        getUpdatedData(CarConstants.CAR_HVAC_FAN_SPEED.getValue()),
+                        getUpdatedData(CarConstants.CAR_HVAC_DRIVER_TEMPERATURE.getValue()))) {
+                    tryRestoreMaxAcState();
+                } else {
+                    // Left over from another trip (app killed while Max A/C ran): would restore old settings.
+                    previousAcState.clear();
+                    clearPersistedMaxAcState();
+                }
                 if (previousAcState.isEmpty()) {
                     String prevPower = getUpdatedData(CarConstants.CAR_HVAC_POWER_MODE.getValue());
                     String prevAcEnable = getUpdatedData(CarConstants.CAR_HVAC_AC_ENABLE.getValue());
@@ -4372,15 +4459,15 @@ public class ServiceManager {
                     persistMaxAcState();
                 }
 
-                updateData(CarConstants.CAR_HVAC_POWER_MODE.getValue(), "1");
-                updateData(CarConstants.CAR_HVAC_AUTO_ENABLE.getValue(), "0");
-                updateData(CarConstants.CAR_HVAC_FAN_SPEED.getValue(), "7");
-                updateData(CarConstants.CAR_HVAC_DRIVER_TEMPERATURE.getValue(), "16.0");
-                updateData(CarConstants.CAR_HVAC_PASS_TEMPERATURE.getValue(), "16.0");
-                updateData(CarConstants.CAR_HVAC_SYNC_ENABLE.getValue(), "1");
-                updateData(CarConstants.CAR_HVAC_SETTING_COMFORT_CURVE.getValue(), "2"); // Max Cold
+                writeMaxAc(CarConstants.CAR_HVAC_POWER_MODE.getValue(), "1");
+                writeMaxAc(CarConstants.CAR_HVAC_AUTO_ENABLE.getValue(), "0");
+                writeMaxAc(CarConstants.CAR_HVAC_FAN_SPEED.getValue(), "7");
+                writeMaxAc(CarConstants.CAR_HVAC_DRIVER_TEMPERATURE.getValue(), "16.0");
+                writeMaxAc(CarConstants.CAR_HVAC_PASS_TEMPERATURE.getValue(), "16.0");
+                writeMaxAc(CarConstants.CAR_HVAC_SYNC_ENABLE.getValue(), "1");
+                writeMaxAc(CarConstants.CAR_HVAC_SETTING_COMFORT_CURVE.getValue(), "2"); // Max Cold
                 isMaxAcActive = true;
-                dispatchServiceManagerEvent(ServiceManagerEventType.MAX_AUTO_AC_STATUS_CHANGED, 1);
+                publishMaxAcStatus(1);
 
                 int timeoutMinutes = sharedPreferences.getInt(SharedPreferencesKeys.MAX_AC_TIMEOUT.getKey(), 0);
                 if (timeoutMinutes > 0) {
@@ -4423,6 +4510,7 @@ public class ServiceManager {
             String tempStr = getUpdatedData(CarConstants.CAR_BASIC_INSIDE_TEMP.getValue());
             if (tempStr == null) return;
             float currentTemp = Float.parseFloat(tempStr);
+            traceMaxAc("max_ac_temp", "insideTemp", currentTemp);
 
             float targetTemp = sharedPreferences.getFloat(SharedPreferencesKeys.MAX_AC_TARGET_TEMP.getKey(), 28.0f);
             float smoothingRange = 2.0f;
@@ -4453,21 +4541,26 @@ public class ServiceManager {
                 float newPassTemp = prevPassTemp - ((prevPassTemp - minTemp) * factor);
                 newPassTemp = Math.min(20, newPassTemp);
 
-                updateData(CarConstants.CAR_HVAC_FAN_SPEED.getValue(), String.valueOf(newFan));
-                updateData(prevDriverKey, String.format(Locale.US, "%.1f", newDriverTemp));
-                updateData(prevPassKey, String.format(Locale.US, "%.1f", newPassTemp));
+                stepMaxAc(CarConstants.CAR_HVAC_FAN_SPEED.getValue(), String.valueOf(newFan));
+                stepMaxAc(prevDriverKey, MaxAcPolicy.toHalfDegree(newDriverTemp));
+                stepMaxAc(prevPassKey, MaxAcPolicy.toHalfDegree(newPassTemp));
 
                 // Enforce Power and AC Enable to ensure they stay ON during the process
-                updateData(CarConstants.CAR_HVAC_POWER_MODE.getValue(), "1");
-                updateData(CarConstants.CAR_HVAC_AC_ENABLE.getValue(), "1");
+                stepMaxAc(CarConstants.CAR_HVAC_POWER_MODE.getValue(), "1");
+                stepMaxAc(CarConstants.CAR_HVAC_AC_ENABLE.getValue(), "1");
 
-                setOptimalAcCycleMode();
+                if (isMaxAcActive) setOptimalAcCycleMode();
 
                 Log.d(TAG, "Max AC Smoothing: Temp=" + currentTemp + ", Factor=" + factor + ", Fan=" + newFan + ", DriverTemp=" + newDriverTemp);
             }
         } catch (Exception e) {
             Log.e(TAG, "Error in Max AC Smoothing logic", e);
         }
+    }
+
+    /** One smoothing write; skipped if the person took over since the step began. */
+    private void stepMaxAc(String key, String value) {
+        if (isMaxAcActive) writeMaxAc(key, value);
     }
 
     private void persistMaxAcState() {

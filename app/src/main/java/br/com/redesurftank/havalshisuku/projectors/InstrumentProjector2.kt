@@ -235,6 +235,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         TbtHostCard(outerContext, preferences) { event, details -> logClusterPerfEvent(event, details) }
     }
     private val tbtSampleHandler: () -> Boolean = { tbtHostCard.showSample(webView) }
+    private val turnCardListener: () -> Unit = { tbtHostCard.onPicture(webView) }
     // Frosted glass of the card over a projection map (it cannot come from CSS there).
     private var cardFrost: ClusterCardFrost? = null
     // A debug build's external HTML has no manifest, so it keeps its own turn-by-turn card.
@@ -1572,6 +1573,11 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                                     args.getOrNull(1) as? Boolean ?: false
                             )
                         }
+                        ServiceManagerEventType.CAR_WARNING_CARD_CHANGED ->
+                                ensureUi {
+                                    recomputeWarningState("CAR_CARD", immediate = true)
+                                    watchCarCardForRefuel()
+                                }
                         ServiceManagerEventType.APP_GEOMETRY_CHANGED -> {
                             // Mask hole only. Do NOT syncSecondaryDisplayApps here:
                             // sync → resizeApp → this event was a feedback loop that
@@ -1638,6 +1644,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         handler.post(watchdogRunnable)
         preferences.registerOnSharedPreferenceChangeListener(prefsListener)
         TbtHostCard.sampleHandler = tbtSampleHandler
+        CarPlayTurnCard.listener = turnCardListener
         bridgePrefsListener = br.com.redesurftank.havalshisuku.bridge.PreferencePushListener(this@InstrumentProjector2) { virtualKey, value ->
             themeBridge?.pushOnDataChanged(virtualKey, value)
         }
@@ -1713,6 +1720,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         tpmsJob = null
         refuelInfoJob?.cancel()
         refuelInfoJob = null
+        refuelWatchJob?.cancel()
+        refuelWatchJob = null
         artworkEncodingJob?.cancel()
         artworkEncodingJob = null
         scope.cancel()
@@ -1735,6 +1744,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         CarPlayClusterVideoHost.detachParent()
         ClusterCameraHost.detachParent()
         if (TbtHostCard.sampleHandler === tbtSampleHandler) TbtHostCard.sampleHandler = null
+        if (CarPlayTurnCard.listener === turnCardListener) CarPlayTurnCard.listener = null
         tbtHostCard.clear()
 
         // Hardening: Explicitly destroy WebView to prevent leaks and broken channels
@@ -2500,6 +2510,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         updates["recycle"] = sm.getData(CarConstants.CAR_HVAC_CYCLE_MODE.value) ?: "0"
         updates["auto"] = sm.getData(CarConstants.CAR_HVAC_AUTO_ENABLE.value) ?: "0"
         updates["aion"] = sm.getData(CarConstants.CAR_HVAC_ANION_ENABLE.value) ?: "0"
+        updates["maxauto"] = if (sm.isMaxAcActive) "1" else "0"
 
         val tempUnit = sm.getData(CarConstants.CAR_CONFIGURE_DEFAULT_TEMP_UNIT.value)
         updates["tempUnit"] = if (tempUnit == "1") "°F" else "°C"
@@ -2648,6 +2659,7 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                 updates["recycle"] = sm.getData(CarConstants.CAR_HVAC_CYCLE_MODE.value) ?: "0"
                 updates["auto"] = sm.getData(CarConstants.CAR_HVAC_AUTO_ENABLE.value) ?: "0"
                 updates["aion"] = sm.getData(CarConstants.CAR_HVAC_ANION_ENABLE.value) ?: "0"
+                updates["maxauto"] = if (sm.isMaxAcActive) "1" else "0"
                 val tempUnit = sm.getData(CarConstants.CAR_CONFIGURE_DEFAULT_TEMP_UNIT.value)
                 updates["tempUnit"] = if (tempUnit == "1") "°F" else "°C"
                 updates["outside_temp"] =
@@ -2733,12 +2745,17 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     private fun recomputeWarningState(reason: String, immediate: Boolean = false) {
         // Retried here because theme load can come before the car connection has any values.
         restoreDismissalsIfDue()
+        seedAlarmListForRefuel()
         replayBootPressesIfDue(reason)
         refreshWarningCardTopAnchor()
         val hasCanWarning = unacknowledgedBadgeWarnings().isNotEmpty()
-        val active = hasCanWarning || refuelInfoActive
-        // Only while something is up: a clear keeps the last label through its hold-off.
-        if (active) warningKind = RefuelReadyAlert.warningKind(hasCanWarning, refuelInfoActive)
+        val carCard = CarWarningCard.badge
+        val active = carCard ?: (hasCanWarning || refuelInfoActive)
+        // Only while something is up: a clear keeps the last label through its hold-off. The refuel
+        // INFO's own timer may end just before the car's popup does; keep INFO until the car clears.
+        if (active && (hasCanWarning || refuelInfoActive || !isWarningActive)) {
+            warningKind = RefuelReadyAlert.warningKind(hasCanWarning, refuelInfoActive)
+        }
 
         if (active) {
             cancelPendingWarningClear()
@@ -2750,8 +2767,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
         // own popup lingers for a moment before it closes, and dropping the layout out from
         // under it looks like the same mismatch as leaving it up too long — just in the other
         // direction. A BACK press is exempt: the popup closes with it, so the layout should
-        // follow immediately.
-        if (isWarningActive && !immediate) {
+        // follow immediately. So is the car saying its card is gone: nothing lingers.
+        if (isWarningActive && !immediate && carCard == null) {
             scheduleWarningClear(reason)
             return
         }
@@ -2766,7 +2783,10 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
             warningClearRunnable = null
             // Re-check rather than trusting the decision made when this was queued: a warning
             // may have arrived, or been acknowledged, during the hold-off.
-            if (unacknowledgedBadgeWarnings().isEmpty() && !refuelInfoActive) {
+            val stillUp =
+                    CarWarningCard.badge
+                            ?: (unacknowledgedBadgeWarnings().isNotEmpty() || refuelInfoActive)
+            if (!stillUp) {
                 applyWarningState(false, "$reason+holdoff")
             }
         }
@@ -2835,6 +2855,8 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                             "active" to active,
                             "dismissed" to dismissed,
                             "reason" to reason,
+                            // What decided: the car's own card, or unknown = the CAN keys below.
+                            "carCard" to (CarWarningCard.badge?.toString() ?: "unknown"),
                             "holding" to
                                     unacknowledgedBadgeWarnings()
                                             .take(6)
@@ -3176,6 +3198,20 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
     private var warningKind = RefuelReadyAlert.KIND_WARN
     /** Reads the unlock percentage while the refuel INFO is up; null otherwise. */
     private var refuelInfoJob: Job? = null
+    /** Looks for a tank release just after a car card appears; null otherwise. */
+    private var refuelWatchJob: Job? = null
+
+    /**
+     * The list as it stands before the car changes it. The car pushes the list only on a change,
+     * so without this the first fuel-door press after a start was taken as the baseline and
+     * missed: no INFO, and the side camera stayed over the car's popup (2026-12-14 18:26).
+     */
+    private fun seedAlarmListForRefuel() {
+        if (lastAlarmListForRefuel != null) return
+        lastAlarmListForRefuel = ServiceManager.getInstance()
+                .getData(CarConstants.CAR_IPK_SETTING_ALARM_HIS_INFO_LIST.value)
+                ?.takeIf { it.isNotBlank() }
+    }
 
     /**
      * Raises the INFO, then reads the unlock percentage every [RefuelReadyAlert.POLL_MS] until
@@ -3222,6 +3258,54 @@ class InstrumentProjector2(private val outerContext: Context, display: Display) 
                             break
                         }
                         delay(RefuelReadyAlert.POLL_MS)
+                    }
+                }
+    }
+
+    /**
+     * The alarm list names the fuel-door popup only on the first press of a trip (it is a history).
+     * The unlock percentage climbs on every press, within about 1 s of the car's card, so a card
+     * that comes with a climbing percentage is that popup. The car clearing its card ends the INFO.
+     */
+    private fun watchCarCardForRefuel() {
+        refuelWatchJob?.cancel()
+        refuelWatchJob = null
+        when (CarWarningCard.badge) {
+            null -> return
+            false -> {
+                stopRefuelInfo("CAR_CARD_CLEARED", immediate = true)
+                return
+            }
+            true -> if (refuelInfoActive) return
+        }
+        refuelWatchJob =
+                scope.launch(Dispatchers.IO) {
+                    val startedAt = SystemClock.elapsedRealtime()
+                    var previous: Int? = null
+                    while (isActive &&
+                            SystemClock.elapsedRealtime() - startedAt < RefuelReadyAlert.WATCH_MS) {
+                        val percent =
+                                RefuelReadyAlert.parsePercent(
+                                        vehiclePropertyReader.readPropertyAsString(
+                                                RefuelReadyAlert.UNLOCK_PERCENT_PROPERTY_ID
+                                        )
+                                )
+                        if (RefuelReadyAlert.isReleasing(previous, percent)) {
+                            logClusterPerfEvent(
+                                    "refuel_ready_info",
+                                    mapOf(
+                                            "action" to "release_seen",
+                                            "percent" to (percent ?: -1),
+                                            "afterMs" to (SystemClock.elapsedRealtime() - startedAt)
+                                    )
+                            )
+                            withContext(Dispatchers.Main.immediate) {
+                                if (CarWarningCard.badge == true && !refuelInfoActive) startRefuelInfo()
+                            }
+                            break
+                        }
+                        previous = percent ?: previous
+                        delay(RefuelReadyAlert.WATCH_POLL_MS)
                     }
                 }
     }
