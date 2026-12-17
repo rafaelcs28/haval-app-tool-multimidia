@@ -126,6 +126,7 @@ class CameraSource(
         if (wanted) return@Runnable
         val svc = service
         val conn = connection ?: return@Runnable
+        main.removeCallbacks(bindTimeout)
         service = null
         connection = null
         ctl.post {
@@ -135,16 +136,33 @@ class CameraSource(
         Log.w(TAG, "camera feed service released after idle")
     }
 
+    /**
+     * Shizuku never answered the bind. Seen on the car 2026-12-15 and 12-17: on some boots its
+     * server logs "Service record ... is not started in 30000 ms", the root process never appears
+     * and neither callback fires, so the camera sat at "Conectando…" until the car was restarted.
+     * Drop that binding and ask again for as long as someone is watching.
+     */
+    private val bindTimeout = Runnable {
+        val conn = connection ?: return@Runnable
+        if (service != null) return@Runnable
+        Log.w(TAG, "camera feed service did not start; binding again")
+        connection = null
+        runCatching { Shizuku.unbindUserService(args(), conn, true) }
+        if (wanted) start()
+    }
+
     private fun bind() {
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 if (connection !== this) return
+                main.removeCallbacks(bindTimeout)
                 service = ICameraFeedService.Stub.asInterface(binder)
                 if (wanted) openStream()
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
                 if (connection !== this) return
+                main.removeCallbacks(bindTimeout)
                 service = null
                 connection = null
                 closeStream()
@@ -156,6 +174,8 @@ class CameraSource(
         try {
             Log.w(TAG, "binding camera feed service")
             Shizuku.bindUserService(args(), conn)
+            main.removeCallbacks(bindTimeout)
+            main.postDelayed(bindTimeout, BIND_TIMEOUT_MS)
         } catch (t: Throwable) {
             Log.w(TAG, "camera feed bind failed", t)
             connection = null
@@ -398,6 +418,8 @@ class CameraSource(
         private const val STOP_GRACE_MS = 5000L
         private const val UNBIND_IDLE_MS = 60_000L
         private const val RETRY_MS = 3000L
+        /** Shizuku gives a user service 30 s to start; past that the bind is dead. */
+        private const val BIND_TIMEOUT_MS = 35_000L
         /** After a direct-mode failure, the dump path is used for this long before direct is tried again. */
         private const val DIRECT_RETRY_MS = 10 * 60_000L
     }
