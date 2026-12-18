@@ -370,6 +370,9 @@
             android:authorities="br.com.redesurftank.havalshisuku.status"
             android:enabled="true"
             android:exported="true" />
+        <receiver
+            android:name=".services.KeyWarningAcknowledgementReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

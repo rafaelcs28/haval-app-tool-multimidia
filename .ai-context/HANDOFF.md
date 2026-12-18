@@ -3672,6 +3672,50 @@ restart requires evidence and must not be added speculatively.
 
 The sections below come from `netseek/feature/new-screen-enhancements-v10` (oldest first, newest at the end). The sections above are this branch's own record (newest first).
 # 360° camera view on open — 2026-12-12 (built, on the car, NOT committed)
+# ApexGT navigation card position; two stale CI tests — 2026-12-18
+
+- Draft PR v10 -> `bobaoapae/preview`: #178. Its images live on the fork branch `pr-assets/v10-preview`; keep that branch.
+- Owner approved fixing three points found while preparing it. Branch `fix/v10-apexgt-card-and-ci-tests`, for v10.
+- Card: since 2026-12-04 every theme had it at y = 80, over ApexGT's drive mode ("NORMAL"). The default Topo position now uses the theme's `<TurnByTurn x/y>` again (ApexGT 130; Default and Minimalist 80). No theme, bridge or contract change. See `docs/architecture/tbt-host-card.md` §4.1, §11.
+- `check-cluster-visibility.mjs`: the Minimalist sandbox also loads `getBarInsets`.
+- Virtual cluster regression: new `MainScreenGate` fake, plus a check that each engine state reaches it once.
+- On Windows, run these two checks on an LF checkout with JDK 17: with CRLF files `check-ac-focus-themes` fails ("live telemetry subscription"), and JDK 11 stops the Java one.
+- Risk: a third-party theme with `owner="host"` and its own `x`/`y` now places the card there (clamped to the safe area).
+- Tests: see `CHANGELOG-AI.md`. Next: CI on PR #178; on the car, the card on ApexGT over the map.
+
+# Tank size change did not reach an open cluster — 2026-12-18
+
+- Bug (from PR #29, kept in #32): `prefsListener` in `InstrumentProjector2.kt` handled the two tank keys inside a block whose key list did not include them. A new size (manual, or a model recognised late) only showed after the theme reloaded.
+- Fix: both keys added to the list. New `ClusterPreferenceListenerTest` checks that every key handled in the block is listed. Branch `fix/v10-tank-size-live-update`, for v10.
+- Seen on a temporary emulator (patched `simulator` build, fake car and FDBus data): Default 48 -> 44 L live; ApexGT and Minimalist 44 L at 55; speed 100 on the fallback, 97 from FDBus, 100 again when it goes; key alert on display 0 only, nothing in the three themes.
+- Not tried on the car. The project's own `simulator` build cannot show the cluster: it never sends the EV/drive mode values (`NumberFormatException` in `MainMenu`).
+- Owner: the key alert (PR #31) stays as it is, on display 0 only; legacy themes are no longer used (PRs #29-#32 did not change them).
+- Owner: keep the manual tank size setting (PR #29) for now. Automatic detection has no 61 L (HEV2 MY26), and no confirmed code for the HEV2 Flex (55 L).
+- For the owner to try: AVD `Impulse_v10_teste` (patched simulator build, fixed fake data).
+- Tests: see `CHANGELOG-AI.md`.
+
+# Tank size sent to the themes (`fuelTankLiters`) — 2026-12-18
+
+- Owner: the themes get a tank size variable set by the backend, default 60 L, 55 L where it applies.
+- App: `control('fuelTankLiters', …)` in the page-load snapshot and when the model or the manual value changes. An unrecognised model is now 60 L (was 55); known codes keep their size in `FuelTankPolicy`.
+- Themes: litres = `fuelPercent` × `fuelTankLiters`, the same sum as the dashboard card. Default 1.4.55, Minimalist 1.0.17 (info screen), ApexGT 1.0.22. ApexGT's build also picked up the shared text-only turn card fix that was already in v10.
+- Removed: PR #29's `fuelVolumeLiters` and the HEV2 curve from ClusterService message 113 (`clusterFuel113`). Trade-off: the HEV2 no longer uses those measured points, so cluster and dashboard agree but follow the percentage.
+- Contract: additive `control()` key, no version change. Older themes keep 55 L until updated; Minimalist and ApexGT reach cars only from `bobaoapae/preview`.
+- Files: `FuelTankPolicy.kt` + test, `FuelTankSettings.kt`, `InstrumentProjector2.kt`, `ServiceManager.java`, `ClusterMsgData.java`, `BottomBarUI.kt`, `DashboardCardLayout.kt` + test, the three themes, `THEME_GUIDE.md`, `themes-contract-v1.md`, version pins in `check-ac-focus-themes.mjs` and `check-package.mjs`.
+- Tests: see `CHANGELOG-AI.md`. Next, on the car: same litres on cluster and dashboard in the three themes; change the manual value with the cluster open.
+
+# One speed source; "Ajuste de velocidade" removed — 2026-12-18
+
+- PRs #29, #30 and #31 are merged into v10 on GitHub (23063d555). Branch `feature/v10-single-speed-source` is this change and the tank size one on top. Not installed.
+- Owner: the new FDBus speed replaces the old formula everywhere, in the backend, and the adjustment setting goes away.
+- `VehicleSpeed` feeds the cluster, themes, HUD arcs, radar (diagnostics path too) and the dashboard card. Moving/parked checks and trip distance still use the SDK speed.
+- v1.0 themes keep their formula; the bridge sends `ClusterSpeedPolicy.themeInput`. See `docs/architecture/themes-contract-v1.md`. The theme edit from PR #30 (`selectedVehicleSpeed`) was dropped.
+- `SpeedSelection` cross-check: the allowed gap now grows 3 % with speed. With the owner's HUD reading (100 at a real 94) the original limits dropped a healthy signal.
+- Tests: see `CHANGELOG-AI.md`. `check-cluster-visibility` already fails on v10 (`getBarInsets`, stale test) and will turn the preview PR red.
+- Fallback (PR author, via the owner): FDBus can take a while to deliver in rare cases, so the old 1.07 formula (`ClusterSpeedPolicy.displayed`, without the adjustment) covers a missing or late signal. It replaces PR #30's `raw * 1.03 + 1.8` estimate, in the cross-check too.
+- Risk: on PR #30's HEV2 the fallback may read up to about 2 km/h over the gauge near 100.
+- Next, on the car: compare cluster, HUD and dashboard at 60/100/120; start without FDBus; a radar over the limit; the three v1.0 themes.
+
 # Minimalist camera: Mostrar reduced to two options; guide lines retry — 2026-12-18
 
 - Owner: the side camera sometimes stayed up without "Sempre"; keep it simple. Minimalist 1.0.16: Mostrar = Neste menu (default) / Sempre; the whole row is greyed out and skipped when the camera is not centred (Sempre is centred-only; OK did nothing on the right, owner 2026-12-18). Em curvas / Ponto cego / Ambos removed with `cameraTriggers.js`; a saved old value falls back to Neste menu. Bridge and contract unchanged (the turn light / steering keys stay in the app for other themes).

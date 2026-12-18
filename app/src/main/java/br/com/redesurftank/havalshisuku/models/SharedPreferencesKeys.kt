@@ -1,6 +1,8 @@
 package br.com.redesurftank.havalshisuku.models
 
 enum class SharedPreferencesKeys(val key: String, val description: String) {
+    FUEL_TANK_CAPACITY_OVERRIDE("fuel_tank_capacity_override", "Capacidade manual do tanque (litros)"),
+    FUEL_TANK_VARIANT("fuel_tank_variant", "Identificador do modelo usado para a capacidade do tanque"),
     DISABLE_MONITORING("disableMonitoring", "Manter desativado monitoramento de distrações"),
     CLOSE_WINDOW_ON_POWER_OFF("closeWindowOnPowerOff", "Fechar janela ao desligar o veículo"),
     CLOSE_SUNROOF_ON_POWER_OFF("closeSunroofOnPowerOff", "Fechar teto solar ao desligar o veículo"),
@@ -442,8 +444,6 @@ enum class SharedPreferencesKeys(val key: String, val description: String) {
             "Exibir atalho de projeção (CarPlay/AA) no início do Dock"
     ),
     DASHBOARD_CARD_ORDER("dashboardCardOrder", "Ordem dos cards do dashboard"),
-    ENABLE_SPEED_ADJUSTMENT("enableSpeedAdjustment", "Habilitar ajuste de velocidade no painel"),
-    SPEED_ADJUSTMENT_OFFSET("speedAdjustmentOffset", "Fator de ajuste de velocidade (%)"),
     TRIP_CONSISTENCY_CLUSTER_ACTIVE("tripConsistencyClusterActive", "Indicador discreto de análise de viagem ativa no cluster"),
     TRIP_CONSISTENCY_CLUSTER_SCORE("tripConsistencyClusterScore", "Score de consistência em tempo real no cluster"),
     // Qualquer app pode ser escolhido para abrir na tela principal ao ligar; vazio = nenhum.

@@ -974,17 +974,9 @@ fun BasicSettingsTab() {
         var showBottomBarConfig by remember { mutableStateOf(br.com.redesurftank.havalshisuku.ui.navigation.PendingSettingsRequest.consumeBottomBarConfig()) }
         var showStartPicker by remember { mutableStateOf(false) }
         var showEndPicker by remember { mutableStateOf(false) }
-        var enableSpeedAdjustment by remember {
-                mutableStateOf(
-                        prefs.getBoolean(SharedPreferencesKeys.ENABLE_SPEED_ADJUSTMENT.key, false)
-                )
-        }
-        var speedAdjustmentOffset by remember {
-                mutableFloatStateOf(
-                        prefs.getFloat(SharedPreferencesKeys.SPEED_ADJUSTMENT_OFFSET.key, 0f)
-                )
-        }
-
+        var keyWarningEnabled by remember {
+        mutableStateOf(prefs.getBoolean("key_warning_enabled", false))
+    }
         var enableOpenSunroofCurtainOnStart by remember {
                 mutableStateOf(
                         prefs.getBoolean(
@@ -2569,6 +2561,19 @@ fun BasicSettingsTab() {
                                         }
                                 }
                         ),
+
+                        SettingItem(
+                                title = "Ativar alerta de ausência da chave",
+                                group = SettingsGroups.SAFETY,
+                                description = "Alerta quando a chave presencial não é detectada com o carro em movimento",
+                                checked = keyWarningEnabled,
+                                onCheckedChange = {
+                                        keyWarningEnabled = it
+                                        prefs.edit { putBoolean("key_warning_enabled", it) }
+                                },
+                                alwaysShowCustomContent = true,
+                                customContent = { KeyWarningTestButton() }
+                        ),
                         SettingItem(
                                 title = "Ventilar banco com A/C",
                                 group = SettingsGroups.CLIMATE,
@@ -3387,39 +3392,15 @@ fun BasicSettingsTab() {
                                 sliderLabel = "Volume: $volume"
                         ),
                         SettingItem(
-                                title = "Ajuste de velocidade",
+                                title = "Capacidade do tanque de combustível",
                                 group = SettingsGroups.DRIVE,
-                                description =
-                                        "Ajusta a velocidade exibida no painel (Virtual Cluster)",
-                                checked = enableSpeedAdjustment,
-                                onCheckedChange = {
-                                        enableSpeedAdjustment = it
-                                        prefs.edit {
-                                                putBoolean(
-                                                        SharedPreferencesKeys
-                                                                .ENABLE_SPEED_ADJUSTMENT
-                                                                .key,
-                                                        it
-                                                )
-                                        }
-                                },
-                                sliderValue = speedAdjustmentOffset.toInt(),
-                                sliderRange = -50..50,
-                                sliderStep = 1,
-                                onSliderChange = { newValue ->
-                                        speedAdjustmentOffset = newValue.toFloat()
-                                        prefs.edit {
-                                                putFloat(
-                                                        SharedPreferencesKeys
-                                                                .SPEED_ADJUSTMENT_OFFSET
-                                                                .key,
-                                                        newValue.toFloat()
-                                                )
-                                        }
-                                },
-                                sliderLabel =
-                                        "Ajuste: ${if (speedAdjustmentOffset > 0) "+" else ""}${speedAdjustmentOffset.toInt()}%"
-                        )
+                                description = "Automático por modelo ou capacidade manual para estimar a litragem",
+                                checked = false,
+                                onCheckedChange = {},
+                                hideSwitch = true,
+                                alwaysShowCustomContent = true,
+                                customContent = { br.com.redesurftank.havalshisuku.ui.components.FuelTankSettingsContent(prefs) }
+                        ),
                 )
         )
 

@@ -93,7 +93,6 @@ private const val STOCK_SETTINGS_ACTIVITY = "com.android.settings.Settings"
  * the AA rail icon that sits under the bar stays visible and tappable.
  */
 internal const val ANDROID_AUTO_BOTTOM_BAR_LEFT_PASSTHROUGH_PX = 100
-internal const val DASHBOARD_FUEL_TANK_CAPACITY_LITERS = 55f
 private const val DASHBOARD_MEDIA_VOLUME_MIN = 0
 private const val DASHBOARD_MEDIA_VOLUME_MAX = 30
 private const val DASHBOARD_COLLAPSE_DRAG_THRESHOLD_PX = 80f
@@ -5276,8 +5275,9 @@ private fun rememberDashboardVehicleSnapshot(
 ): DashboardVehicleSnapshot {
         var speed by remember {
                 mutableStateOf(
-                        serviceManager.getData(CarConstants.CAR_BASIC_VEHICLE_SPEED.getValue())
-                                ?: "--"
+                        shownDashboardSpeed(
+                                serviceManager.getData(CarConstants.CAR_BASIC_VEHICLE_SPEED.getValue())
+                        )
                 )
         }
         var gear by remember {
@@ -5497,13 +5497,15 @@ private fun rememberDashboardVehicleSnapshot(
         }
 
         DisposableEffect(Unit) {
+                val speedListener = Runnable { speed = shownDashboardSpeed(null) }
+                br.com.redesurftank.havalshisuku.diagnostics.speed.VehicleSpeed.addListener(speedListener)
                 val listener =
                         object : br.com.redesurftank.havalshisuku.listeners.IDataChanged {
                                 override fun onDataChanged(key: String, value: String?) {
                                         if (value == null) return
                                         when (key) {
                                                 CarConstants.CAR_BASIC_VEHICLE_SPEED.getValue() ->
-                                                        speed = value
+                                                        speed = shownDashboardSpeed(value)
                                                 CarConstants.CAR_BASIC_GEAR_STATUS.getValue() ->
                                                         gear = value
                                                 CarConstants.CAR_DRIVE_SETTING_DRIVE_MODE
@@ -5602,7 +5604,10 @@ private fun rememberDashboardVehicleSnapshot(
                                 }
                         }
                 serviceManager.addDataChangedListener(listener)
-                onDispose { serviceManager.removeDataChangedListener(listener) }
+                onDispose {
+                        br.com.redesurftank.havalshisuku.diagnostics.speed.VehicleSpeed.removeListener(speedListener)
+                        serviceManager.removeDataChangedListener(listener)
+                }
         }
 
         return DashboardVehicleSnapshot(
@@ -6722,7 +6727,12 @@ private fun DashboardSettingsPanel(
                                         detail =
                                                 formatDashboardFuelLitersAndRange(
                                                         snapshot.fuelPercent,
-                                                        snapshot.fuelRange
+                                                        snapshot.fuelRange,
+                                                        rememberFuelTankConfig(
+                                                            androidx.compose.ui.platform.LocalContext.current
+                                                                .createDeviceProtectedStorageContext()
+                                                                .getSharedPreferences("haval_prefs", Context.MODE_PRIVATE)
+                                                        ).capacityLiters
                                                 ),
                                         accent = Color(0xFFFFC857),
                                         icon = Icons.Default.LocalGasStation,
@@ -9021,6 +9031,10 @@ private fun formatGear(value: String): String {
                 else -> "N"
         }
 }
+
+/** The same speed the cluster shows; [sdkValue] only matters before the first gauge reading. */
+private fun shownDashboardSpeed(sdkValue: String?): String =
+        br.com.redesurftank.havalshisuku.diagnostics.speed.VehicleSpeed.shownKmh(sdkValue?.toDoubleOrNull())?.toString() ?: "--"
 
 private fun formatSpeed(value: String): String {
         return value.toFloatOrNull()?.roundToInt()?.toString() ?: "--"

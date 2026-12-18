@@ -316,6 +316,7 @@ public class ForegroundService extends Service implements Shizuku.OnBinderDeadLi
     @Override
     public void onCreate() {
         super.onCreate();
+        br.com.redesurftank.havalshisuku.diagnostics.speed.VehicleSpeed.start(this);
         ClusterPersistentEventLogger.logText("foreground_service_on_create", "created=true");
         runningInstance = this;
         createNotificationChannel();
@@ -1024,6 +1025,7 @@ public class ForegroundService extends Service implements Shizuku.OnBinderDeadLi
             dashcamAutomationManager = null;
         }
         br.com.redesurftank.havalshisuku.managers.DashcamStatusPublisher.stop();
+        br.com.redesurftank.havalshisuku.diagnostics.speed.VehicleSpeed.stop();
         ServiceManager.getInstance().stopManagedBackgroundGuards(getApplicationContext());
         // Drop our cluster callback before the process goes away. The car's
         // ClusterService otherwise keeps dispatching to a dead binder and throws
