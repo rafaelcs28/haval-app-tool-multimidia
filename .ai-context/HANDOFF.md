@@ -3672,6 +3672,13 @@ restart requires evidence and must not be added speculatively.
 
 The sections below come from `netseek/feature/new-screen-enhancements-v10` (oldest first, newest at the end). The sections above are this branch's own record (newest first).
 # 360° camera view on open — 2026-12-12 (built, on the car, NOT committed)
+# Minimalist camera: Mostrar reduced to two options; guide lines retry — 2026-12-18
+
+- Owner: the side camera sometimes stayed up without "Sempre"; keep it simple. Minimalist 1.0.16: Mostrar = Neste menu (default) / Sempre; the whole row is greyed out and skipped when the camera is not centred (Sempre is centred-only; OK did nothing on the right, owner 2026-12-18). Em curvas / Ponto cego / Ambos removed with `cameraTriggers.js`; a saved old value falls back to Neste menu. Bridge and contract unchanged (the turn light / steering keys stay in the app for other themes).
+- Guide lines late in R: see `docs/architecture/camera-vision.md` (2026-12-18). The write tool repeats the write; failed writes retry after 1 s x3; log gains `tries` / `sinceWantedMs`.
+- Tests: `check-minimalist-camera.mjs`, `CameraGuideLinesTest`, `CameraViewTest`, `CompatTranslationLayerTest`, `:app:assembleDebug` OK. Theme built to `Themes/v1.0/minimalist`. Installed on the car 2026-12-18 (app 09:31, theme 09:42, in P); the owner tested it and asked for the push.
+- Next: read `camera_guide_lines` `sinceWantedMs` after real reverse manoeuvres (not yet read: nothing driven in R since the install).
+
 # Side camera stayed up during the fuel-door popup — 2026-12-14
 
 - Cause: `alarm_his_info_list` is only pushed on a change, so the first 063 after an app start was taken as the baseline and raised no INFO (car, 18:26:53).
@@ -3745,6 +3752,10 @@ distancia e "em seguida" embaixo (`stacked`, ate 0.8x). Visto no carro parado. F
 telefone (587x167, 420x145) aparecem por ~0.3 s ao abrir.
 12-15 00:10-00:17: gravacoes do cartao e do mapa completo (Waze, parado): cartao so tem imagem (sem SEI/dados);
 mapa completo sem a pilula de manobra, com e sem a tela do cartao. Helper restaurado (url mapa, card=1, sem gravacao).
+12-18 (dono: nome de rua longo deixa tudo pequeno; sem carro): cluster ate 640 px de largura na mesma escala (era 485);
+HUD com pecas dimensionadas separadamente (seta/distancia fixas, linha longa ajustada ou omitida abaixo de 0.5x).
+Testes ok; NAO instalado nem visto no carro. Ainda nao sabemos onde o Waze poe o nome da rua dirigindo.
+Proximo no carro: rua longa no Waze; opcional testar tela do cartao mais larga (960x240) para o Waze nao encolher.
 
 ## Scope
 

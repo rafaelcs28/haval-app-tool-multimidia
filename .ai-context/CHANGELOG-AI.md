@@ -1,3 +1,8 @@
+## 2026-12-18 — Minimalist 1.0.16: Mostrar has two options; guide lines retried sooner
+
+- Mostrar: Neste menu / Sempre only, greyed out unless centred (curves and blind spot removed, `cameraTriggers.js` deleted). Guide lines: `GuideLinesTool` repeats the write, `CameraGuideLines.retryDelayMs` retries a failure after 1 s three times; `camera_guide_lines` logs `tries` and `sinceWantedMs`.
+- Validated: `check-minimalist-camera.mjs`, `CameraGuideLinesTest`, `CameraViewTest`, `CompatTranslationLayerTest`, `:app:assembleDebug` (`-x installCarPlayAgentDependencies`), theme `npm run build`. Installed on the car 2026-12-18 (parked); owner tested; no reverse manoeuvre read yet.
+
 ## 2026-12-14 — First fuel-door press after a start now raises the INFO
 
 - The alarm list is read at start, so the side camera hides for the car's fuel-door popup. No theme or bridge change.
@@ -14,6 +19,12 @@
 
 - `CameraGuideLines.wanted` now also shows the lines in R and while the cluster camera is `birdseye`/`full`; `ClusterCameraHost` reports the view. No theme or bridge change.
 - Validated: `CameraGuideLinesTest` 3/3 and `:app:assembleDebug` OK (`-x installCarPlayAgentDependencies`). Installed 17:59 in P; lines seen on the 360° view.
+
+## 2026-12-18 - CarPlay/Waze: nome de rua longo nao encolhe a seta
+
+- Cluster: cartao cresce ate 640 px (era 485) na mesma escala; a altura define o tamanho. HUD: pecas (seta, distancia,
+  rua, "em seguida") dimensionadas separadamente; linha longa ajustada ou omitida abaixo de 0.5x.
+- Testes: check-host-tbt-card 13/13, CarPlayTurnCardPolicyTest 12, HudPictureTest 7, HudOverlayModelTest 28. Nao instalado.
 
 ## 2026-12-15 - CarPlay/Waze: tamanho do cartao no cluster e no HUD
 
