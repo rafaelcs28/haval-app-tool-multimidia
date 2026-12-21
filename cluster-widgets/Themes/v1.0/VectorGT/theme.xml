@@ -1,0 +1,55 @@
+<theme>
+    <name>VectorGT</name>
+    <description>Escalas diagonais de velocidade e potência, regeneração, cores por modo de condução e visual reduzido.</description>
+    <version>1.0.51</version>
+    <thumbnail>thumbnail.png</thumbnail>
+    <mainFile>app.html</mainFile>
+    <decentralized>true</decentralized>
+    <minBridgeVersion>1.0.2</minBridgeVersion>
+    <contractVersion>v1.0</contractVersion>
+    <background>car-bg.png</background>
+    <!-- Standard v1 masks use the same wallpaper under the factory strips. -->
+    <nativeMasks>
+        <fuelMask enabled="true" x="0" y="653" width="730" height="67"/>
+        <batteryMask enabled="true" x="1190" y="653" width="730" height="67"/>
+        <topCenterMask enabled="true" x="710" y="0" width="500" height="67"/>
+    </nativeMasks>
+    <!-- Centre the projected app inside the unchanged 1920 x 720 panel. -->
+    <AppDefaultPosition>
+        <x>240</x>
+        <y>90</y>
+        <width>1440</width>
+        <height>540</height>
+    </AppDefaultPosition>
+    <!-- Keep the host fallback position when the driver selects the standard card. -->
+    <TurnByTurn owner="theme" x="960" y="80"/>
+    <configurations>
+        <!-- Names must match PALETTES in src/profiles.js. -->
+        <configuration>
+            <id>vectorGT_profile</id>
+            <label>Cor</label>
+            <type>combo</type>
+            <options>Adaptativo, Azul Polar, Vermelho Sport, Violeta</options>
+            <default>Adaptativo</default>
+            <stateVariable>vectorGTProfile</stateVariable>
+            <group>Aparência</group>
+        </configuration>
+        <configuration>
+            <id>vector_gt_wallpaper</id>
+            <label>Papel de parede</label>
+            <type>combo</type>
+            <options>Gradiente, Prisma, Fluxo, Matriz</options>
+            <default>Gradiente</default>
+            <stateVariable>vectorGTWallpaper</stateVariable>
+            <group>Aparência</group>
+        </configuration>
+        <configuration>
+            <id>vector_gt_odometer</id>
+            <label>Hodômetro</label>
+            <type>boolean</type>
+            <default>true</default>
+            <stateVariable>vectorGTOdometer</stateVariable>
+            <group>Informações</group>
+        </configuration>
+    </configurations>
+</theme>
